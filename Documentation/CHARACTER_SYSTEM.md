@@ -860,6 +860,22 @@ L4: D44 is reversed, and motion matching stays selectable for comparison.
     `RootRelativeAcceleration` in the copy (`UVCAnimInstance` has one of that name).
   - Cost for one running player (the CSV profiler): 0.50 ms of animation on the game thread and 1.39 ms on the animation
     worker, against 0.22 and 0.33 ms for `ABP_VoxelCharacter`.
+  - The pack's own AnimBP comes with it (G308, measured and kept). Ten of GASP's run clips (`M_Neutral_Run_Box_*_F_*`,
+    `M_Neutral_Run_Pivot_B_F_*`) carry GASP's notify state `BP_NotifyState_EarlyTransition`, whose tick function holds
+    an unused local variable of the class `SandboxCharacter_CMC_ABP_C`, so loading the graph loads GASP's
+    `SandboxCharacter_CMC_ABP` (and, in an uncooked process, compiles it) with the load lines of the engine plugins it
+    imports and the project does not enable (`/Script/Mover`, `/Script/MovieSceneAnimMixer`). The graph reaches those
+    clips four ways: through the copied state machine chooser `CHT_VCCharacterAnimations`, GASP's two pivot databases
+    behind the copied pose search choosers, and GASP's transitions database `PSD_SM_CMC_Transitions`, which 313 of GASP's
+    clips name in their pose search branch-in notify states (the engine's AnimNotifyState_PoseSearchBranchIn); copies
+    cannot cut that last way short of copying those clips (424 MB) and every database that plays them, so the script
+    copies none of it. The notify state does nothing on this
+    graph's path: its cast to GASP's `BPI_SandboxCharacter_ABP` succeeds (the copy implements it) and it sets
+    `NotifyTransition_ToLoop` and `NotifyTransition_Re-Transition`, which only the transitions of GASP's experimental
+    state machine (the AnimGraph's `State Controller`) read, and that branch plays only when the graph's
+    LocomotionSetup variable selects it (from `DDCvar.LocomotionSetupCMC`, 0 in `DefaultEngine.ini`, or the mesh tags
+    `Force SM Setup` and `Force MM Setup`); at 0 the AnimGraph plays motion matching. `Scripts/qa/game_anim.py` counts the
+    lines and lists the pack's Blueprint classes a `-game` process holds (`--no-pack-abp` fails on them).
 - **The state machine** (the player's locomotion, `vc.Anim.Locomotion 2`, the default since 2026-11-11, D86 reversing D44;
   `LOCOMOTION_STATE_MACHINE_PLAN.md`, D86-D92, L0-L4 2026-11-10 to 11-11, frozen). `ABP_VCPlayerLocomotion`
   (`Scripts/setup_character_state_machine.py`, `UVCSettings::PlayerStateMachineAnimClass`) plays the held action set's
