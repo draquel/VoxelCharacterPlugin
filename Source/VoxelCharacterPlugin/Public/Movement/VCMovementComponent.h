@@ -1169,9 +1169,18 @@ protected:
 
 	/**
 	 * Ends debug flight when another mode takes over (a landing, a teleport's settle, death); restores the ground's
-	 * acceleration on any way out of the water (G154: a flight or a teleport from the water kept the swim's 256).
+	 * acceleration on any way out of the water (G154: a flight or a teleport from the water kept the swim's 256) and
+	 * applies the swim's settings on any way in (G314: a client the server's correction put into swimming kept the
+	 * walk's acceleration).
 	 */
 	virtual void OnMovementModeChanged(EMovementMode PreviousMovementMode, uint8 PreviousCustomMode) override;
+
+	/**
+	 * The swim's settings, on entering swimming: MaxSwimSpeed (the walk's base speed times VoxelSwimmingSpeedMultiplier
+	 * and the GAS speed multiplier), Buoyancy, BrakingDecelerationSwimming and MaxAcceleration from the Swimming*
+	 * properties. The gait table leaves a swimmer's values alone, so they hold until the pawn leaves the water.
+	 */
+	void ApplySwimSettings();
 
 public:
 	/** The eased face-aim flip's turn while it is pending (C4), else the engine's rotation. Public as the engine's is. */

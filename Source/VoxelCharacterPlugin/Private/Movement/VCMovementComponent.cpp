@@ -43,6 +43,16 @@ namespace
 		TEXT("correction lines (p.NetShowCorrections 1, the same time stamp)."),
 		ECVF_Default);
 
+	TAutoConsoleVariable<int32> CVarSwimSettingsOnEntry(
+		TEXT("vc.Move.SwimSettingsOnEntry"),
+		1,
+		TEXT("1 (default): the swim's settings (MaxAcceleration from SwimmingMaxAcceleration, MaxSwimSpeed, Buoyancy,\n")
+		TEXT("BrakingDecelerationSwimming) apply on every way into swimming (OnMovementModeChanged): the pawn's own water\n")
+		TEXT("check, a server's correction, a simulated proxy's replicated mode. 0: only where the pawn's own water check\n")
+		TEXT("switches the mode, the behaviour before G314 (a client put into swimming by a correction swam with the walk's\n")
+		TEXT("acceleration and was corrected on nearly every swim move). For A/B runs; set it on every process."),
+		ECVF_Default);
+
 	/**
 	 * Saved move carrying the sprint, swim-rise and walk keys and whether the held set's gait caps apply, so a client's
 	 * predicted moves replay the same way (the gait table reads them, C4; the caps, the locomotion plan's L2); and the
@@ -833,6 +843,22 @@ void UVCMovementComponent::OnMovementModeChanged(EMovementMode PreviousMovementM
 	{
 		MaxAcceleration = BaseMaxAcceleration;
 	}
+	// Into the water by any path (G314): the pawn's own water check (UpdateVoxelTerrainContext), a server's correction
+	// (ClientAdjustPosition applies the server's mode), a simulated proxy's replicated mode, a replay of moves from a
+	// corrected state. Only the first applied the swim's settings, so a client the server's correction put into swimming
+	// at a shore swam with the walk's acceleration against the server's swim one, and was corrected nearly every move.
+	if (MovementMode == MOVE_Swimming && PreviousMovementMode != MOVE_Swimming && CVarSwimSettingsOnEntry.GetValueOnGameThread() != 0)
+	{
+		ApplySwimSettings();
+	}
+}
+
+void UVCMovementComponent::ApplySwimSettings()
+{
+	MaxSwimSpeed = BaseMaxWalkSpeed * VoxelSwimmingSpeedMultiplier * GASSpeedMultiplier;
+	Buoyancy = SwimmingBuoyancy;
+	BrakingDecelerationSwimming = SwimmingBrakingDeceleration;
+	MaxAcceleration = SwimmingMaxAcceleration;
 }
 
 void UVCMovementComponent::PhysFlying(float DeltaTime, int32 Iterations)
@@ -1232,11 +1258,13 @@ void UVCMovementComponent::UpdateVoxelTerrainContext()
 	{
 		if (!IsSwimming())
 		{
+			// OnMovementModeChanged applies the swim's settings on this entry as on every other (G314); here only with
+			// vc.Move.SwimSettingsOnEntry 0, the behaviour before.
 			SetMovementMode(MOVE_Swimming);
-			MaxSwimSpeed = BaseMaxWalkSpeed * VoxelSwimmingSpeedMultiplier * GASSpeedMultiplier;
-			Buoyancy = SwimmingBuoyancy;
-			BrakingDecelerationSwimming = SwimmingBrakingDeceleration;
-			MaxAcceleration = SwimmingMaxAcceleration;
+			if (CVarSwimSettingsOnEntry.GetValueOnGameThread() == 0)
+			{
+				ApplySwimSettings();
+			}
 		}
 	}
 	else if (IsSwimming() && (!CachedTerrainContext.bIsUnderwater || CachedTerrainContext.WaterDepth < SwimmingExitDepth))

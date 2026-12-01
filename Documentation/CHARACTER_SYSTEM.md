@@ -493,7 +493,16 @@ re-mesh).
   `VoxelCharacter.Terrain.FloodedDigIsWater`.
 - **Swimming.** Entered at `SwimmingEntryDepth` (40 uu) of voxel water, left under `SwimmingExitDepth`; buoyancy, drag,
   surface damping, a shore climb and dive keys (jump rises, crouch dives; the held rise is a saved-move flag). Breath
-  drains under water. `ImmersionDepth` uses the voxel sea, not physics volumes.
+  drains under water. `ImmersionDepth` uses the voxel sea, not physics volumes. The swim's settings (`ApplySwimSettings`:
+  `MaxAcceleration` from `SwimmingMaxAcceleration`, 256; `MaxSwimSpeed`, the walk's base speed times
+  `VoxelSwimmingSpeedMultiplier` and the GAS speed multiplier as the pawn enters; `BrakingDecelerationSwimming`;
+  `Buoyancy`) apply on every way into swimming, in `OnMovementModeChanged`: the pawn's own water check
+  (`UpdateVoxelTerrainContext`), a server's correction (the engine's `ClientAdjustPosition` applies the server's mode),
+  a simulated proxy's replicated mode; every way out restores the ground's acceleration there (G154), and the gait
+  table leaves a swimmer's values alone. Until G314 only the water check applied them: a client whose pawn the server
+  had switched first at a shore was put into swimming by the correction, swam with the walk's acceleration, 800,
+  against the server's 256, and was corrected on nearly every swim move. `vc.Move.SwimSettingsOnEntry 0` is that
+  behaviour, for A/B runs.
 - **The current.** A river reach carries a swimmer downstream at the river's own speed (the hydrology plan's H6,
   D150); a lake and the sea are still. The swim move (`PhysSwimming`) reads the current where the pawn is as the move
   starts (`GetSwimCurrentAt`: the flow of the voxel world's water sample there, a river reach's direction downstream
@@ -1685,7 +1694,7 @@ minimap's refill rule (G64): `MAP_UI_WIDGETS.md`.
 ## Console variables
 
 `vc.*` groups: `vc.AI.*` (NPC AI), `vc.Buoyancy.Bodies` (dead bodies float), `vc.Anim.*` (the IK, pace and motion-matching switches, the trajectory tuning, the debug draw), `vc.Dig.*` (the cubic break times' scale, the highlight), `vc.Minimap.*` (the
-minimap's refill stats), `vc.Move.*` (the player's movement table: the preset, one value, the print), `vc.Net.TraceMoves` (every networked move's inputs on the client and the server, beside the corrections), `vc.Net.MoveFlush` (the owner's pending moves sent before a dodge's request, D170), `vc.Net.ClearUnresolvableBase` (G221: 0 replicates the terrain's collision as the base, the engine's), `vc.UI.*` (NPC health bars). The Exec functions `GiveItem`, `SpawnWorldItem`
+minimap's refill stats), `vc.Move.*` (the player's movement table: the preset, one value, the print; `vc.Move.SwimSettingsOnEntry`, G314's A/B), `vc.Net.TraceMoves` (every networked move's inputs on the client and the server, beside the corrections), `vc.Net.MoveFlush` (the owner's pending moves sent before a dodge's request, D170), `vc.Net.ClearUnresolvableBase` (G221: 0 replicates the terrain's collision as the base, the engine's), `vc.UI.*` (NPC health bars). The Exec functions `GiveItem`, `SpawnWorldItem`
 and `ToggleVoxelDebug` are on the controller and the character. Every name, default and meaning:
 `Documentation/EDITOR_CONSOLE_GUIDE.md` §4 at the project root. The `vox.*` QA commands that drive this plugin's pawn
 (`vox.TP`, `vox.AutoRun`, `vox.Fly`, `vox.Mine`, `vox.Chop`, `vox.EditMode`, `vox.Shoot`, ...) live in the game module.
@@ -1697,7 +1706,7 @@ type, the node's class path and its redirect, the two Blueprints holding and com
 Combat, Config, Cubic, Edit, EditMode, EquipmentLoop, Gather, Island, Map, NearClip, Plane, Planet, Progression, Respawn, Save, Spawn, Terrain, ViewMode, Water, WorldEdge; the weather's `Movement.WindPush`,
 `Movement.WetLevel` and `AI.WeatherHold`; a search over frames' `AI.PathOverFrames` (G281); the bodies' `Appearance.*` (P6), `Anim.CreatureLocomotion` and
 `NPC.BodyBudgetAndHeldItem` (P7); the gait table's `Movement.GaitTable`, `Movement.GaitTableApplied` and
-`Movement.AimTurnEase` (the character refinement plan's C4), `Appearance.AttachCorrection` (C1), `Anim.StanceWeight` (C2)
+`Movement.AimTurnEase` (the character refinement plan's C4), the swim's entry's `Movement.SwimSettingsOnAnyEntry` (G314), `Appearance.AttachCorrection` (C1), `Anim.StanceWeight` (C2)
 and `Combat.AimCameraLocation` (C3); the bow's `Combat.LaunchAlongAimRay` and `Combat.Arrow.WindRule` (D83), the swing at the air's `Combat.Melee.HoldsMeleeWeapon` (G174), the guard's `Combat.Block.Rules` and
 `Combat.Block.GuardTakesFrontHits` (D94), `Combat.Block.WaitsForAttackRecovery` (D172), `Movement.FacesViewOnServer` (G256), `Anim.AimRaise` (D76) and `Anim.StanceFade` (D85); the attack flow's
 `Anim.RecoveryTime`, `Anim.AttackPressRule`, `Anim.AttackCombo` and `Combat.Melee.AcceptAttack` (D102-D107, G179); the sword moves'
