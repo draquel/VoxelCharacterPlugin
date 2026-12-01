@@ -6,6 +6,7 @@
 #include "Animation/AnimInstance.h"
 #include "Algo/Compare.h"
 #include "Animation/VCCharacterAppearance.h"
+#include "Animation/VCServerJoinLoads.h"
 #include "ClothingSimulationInteractor.h"
 #include "Components/LODSyncComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -85,6 +86,8 @@ bool UVCAppearanceComponent::HasIKFootBones() const
 	return !Current || Current->bHasIKFootBones;
 }
 
+int32 UVCAppearanceComponent::PartsClassRequests = 0;
+
 bool UVCAppearanceComponent::ApplyAppearance(const UVCCharacterAppearance* Appearance)
 {
 	const ACharacter* Character = Cast<ACharacter>(GetOwner());
@@ -97,17 +100,34 @@ bool UVCAppearanceComponent::ApplyAppearance(const UVCCharacterAppearance* Appea
 	RemoveParts();
 	Current = Appearance;
 
+	// A world that draws nothing (a dedicated server's) needs the body alone. Its join loads read it ahead from the parts
+	// class (G321): then the class, a MetaHuman's face, grooms and outfit, is not loaded here at all.
+	UWorld* World = GetWorld();
+	USkeletalMesh* ServerBody = nullptr;
+	if (Appearance && Appearance->BodyMesh.IsNull() && UVCServerJoinLoads::IsDrawlessWorld(World))
+	{
+		if (const UVCServerJoinLoads* JoinLoads = World->GetSubsystem<UVCServerJoinLoads>())
+		{
+			ServerBody = JoinLoads->FindServerBody(Appearance);
+		}
+	}
+
 	// The parts actor, where the character is drawn: its body component lends the mesh and the materials
 	USkeletalMeshComponent* PartsBody = nullptr;
-	UClass* PartsClass = Appearance && !Appearance->PartsActorClass.IsNull() ? Appearance->PartsActorClass.LoadSynchronous() : nullptr;
-	if (Appearance && !Appearance->PartsActorClass.IsNull() && !PartsClass)
+	UClass* PartsClass = nullptr;
+	if (Appearance && !ServerBody && !Appearance->PartsActorClass.IsNull())
+	{
+		++PartsClassRequests;
+		PartsClass = Appearance->PartsActorClass.LoadSynchronous();
+	}
+	if (Appearance && !ServerBody && !Appearance->PartsActorClass.IsNull() && !PartsClass)
 	{
 		UE_LOG(LogVoxelCharacter, Warning, TEXT("%s: the appearance %s's parts actor %s does not load"),
 			*GetNameSafe(Character), *Appearance->GetName(), *Appearance->PartsActorClass.ToString());
 		return false;
 	}
-	UWorld* World = GetWorld();
-	if (PartsClass && World && GetNetMode() != NM_DedicatedServer)
+	const bool bDrawless = UVCServerJoinLoads::IsDrawlessWorld(World);
+	if (PartsClass && World && !bDrawless)
 	{
 		FActorSpawnParameters Params;
 		Params.Owner = GetOwner();
@@ -143,6 +163,10 @@ bool UVCAppearanceComponent::ApplyAppearance(const UVCCharacterAppearance* Appea
 		else if (PartsBody && PartsBody->GetSkeletalMeshAsset())
 		{
 			Body = PartsBody->GetSkeletalMeshAsset();
+		}
+		else if (ServerBody)
+		{
+			Body = ServerBody;
 		}
 		else if (const USkeletalMeshComponent* Template = PartsClass ? Cast<USkeletalMeshComponent>(AActor::GetActorClassDefaultComponentByName(
 			PartsClass, USkeletalMeshComponent::StaticClass(), Appearance->PartsBodyComponent)) : nullptr; Template && Template->GetSkeletalMeshAsset())
