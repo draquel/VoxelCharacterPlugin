@@ -496,7 +496,7 @@ re-mesh).
   surface damping, a shore climb and dive keys (jump rises, crouch dives; the held rise is a saved-move flag). Breath
   drains under water. `ImmersionDepth` uses the voxel sea, not physics volumes. The swim's settings (`ApplySwimSettings`:
   `MaxAcceleration` from `SwimmingMaxAcceleration`, 256; `MaxSwimSpeed`, the walk's base speed times
-  `VoxelSwimmingSpeedMultiplier` and the GAS speed multiplier as the pawn enters; `BrakingDecelerationSwimming`;
+  `VoxelSwimmingSpeedMultiplier` and the speed multiplier, which every swim move sets again (below); `BrakingDecelerationSwimming`;
   `Buoyancy`) apply on every way into swimming, in `OnMovementModeChanged`: the pawn's own water check
   (`UpdateVoxelTerrainContext`), a server's correction (the engine's `ClientAdjustPosition` applies the server's mode),
   a simulated proxy's replicated mode; every way out restores the ground's acceleration there (G154), and the gait
@@ -504,6 +504,36 @@ re-mesh).
   had switched first at a shore was put into swimming by the correction, swam with the walk's acceleration, 800,
   against the server's 256, and was corrected on nearly every swim move. `vc.Move.SwimSettingsOnEntry 0` is that
   behaviour, for A/B runs.
+- **The swim's speed and the speed multiplier (G322, D206).** Every swim move sets `MaxSwimSpeed` by one rule both
+  machines compute (`ComputeSwimSpeed`): the walk's base speed times `VoxelSwimmingSpeedMultiplier` times a multiplier,
+  multiplied in the old order, so the multiplier 1 gives the old speed to the bit. `vc.Move.SwimSpeedAtOnce` chooses the
+  multiplier (D206): 0, the default, the one the swim's first move had (`SwimEntrySpeedMultiplier`), kept until the pawn
+  leaves the water, the feel of before; 1, each move's own (`MoveSpeedMultiplier`, G242), so a slow that starts or ends
+  during a swim reaches it at once, as it reaches a walker. The move's multiplier is the one the client sends with the
+  move and the server takes, so a swim that starts at the same move on both machines has the same entry multiplier;
+  where the two enter the water at different moves the server corrects the client, and the correction carries the
+  server's entry multiplier (the move response: a bit for none, a bit for 1, else the float), which the client takes
+  (`ClientHandleMoveResponse`) before it replays its moves. A simulated proxy runs no moves; under 1 it takes the
+  attribute's change for its animation. Before G322 `ApplySwimSettings` set the speed on entry only, from each
+  machine's own attribute: a slow the server set in the frame it put the pawn into the water (the client entering by
+  the server's correction, G314's way in) reached the server's swim only, and the client swam at 360 uu/s against the
+  server's 306 for the whole swim. The swim's own acceleration over its drag (about 171 uu/s) is under both caps, so
+  the cap tells in a sprint or a fall into the water, in the wind's drift (its motion is the speed over the cap) and in
+  the animation's speed fraction.
+
+  Measured in PIE with `VoxelEngine.Replication.SwimSpeed.Dedicated` and `.Listen` (a lake laid 3,200 uu from
+  `VoxelDemo`'s start, the wind at 600 uu/s, six orders of the change and the entry, 5 s swims, every move traced on
+  both machines): on `dev`, with the slow starting or ending in the server's entry, 298 of 298 and 338 of 338 swim moves
+  at different speeds on the dedicated server (209 of 209 and 217 of 217 on the listen server), by 54 uu/s, with 3
+  corrections against the baseline's 1; walking in, falling in and a slow in the middle of the swim agreed, and that
+  slow reached neither machine. With the change, under 0 twice and under 1 once, no swim move at a different speed in
+  any phase on either server; the corrections were the baseline's 1 (the teleport to the start) in every phase but two
+  under 1 on the dedicated server (the teleport corrected twice; one of 2.3 uu walking in); under 1 the slow in the
+  middle of the swim took both machines to 306. A server process and a `-game` client walking from the start into the sea (`server_process_ab.py --heading=0.1:1:0`,
+  the switch alternated over three rounds): 4, 11 and 7 corrections under 0, 11, 6 and 8 under 1, none over 10 uu, as
+  before the change. Tests `VoxelCharacter.Water.SwimSpeed.Plane` and
+  `.Planet` (headless: the switch's two values with a slow starting and ending during a swim, red on `dev` for the at
+  once side; the speed to the bit at the multiplier 1 on every move).
 - **The current.** A river reach carries a swimmer downstream at the river's own speed (the hydrology plan's H6,
   D150); a lake and the sea are still. The swim move (`PhysSwimming`) reads the current where the pawn is as the move
   starts (`GetSwimCurrentAt`: the flow of the voxel world's water sample there, a river reach's direction downstream
@@ -1730,7 +1760,7 @@ minimap's refill rule (G64): `MAP_UI_WIDGETS.md`.
 ## Console variables
 
 `vc.*` groups: `vc.AI.*` (NPC AI), `vc.Buoyancy.Bodies` (dead bodies float), `vc.Anim.*` (the IK, pace and motion-matching switches, the trajectory tuning, the debug draw), `vc.Dig.*` (the cubic break times' scale, the highlight), `vc.Minimap.*` (the
-minimap's refill stats), `vc.Move.*` (the player's movement table: the preset, one value, the print; `vc.Move.SwimSettingsOnEntry`, G314's A/B), `vc.Net.TraceMoves` (every networked move's inputs on the client and the server, beside the corrections), `vc.Net.MoveFlush` (the owner's pending moves sent before a dodge's request, D170), `vc.Net.ClearUnresolvableBase` (G221: 0 replicates the terrain's collision as the base, the engine's), `vc.UI.*` (NPC health bars). The Exec functions `GiveItem`, `SpawnWorldItem`
+minimap's refill stats), `vc.Move.*` (the player's movement table: the preset, one value, the print; `vc.Move.SwimSettingsOnEntry`, G314's A/B; `vc.Move.SwimSpeedAtOnce`, how a change of the speed multiplier reaches a swimmer, G322, D206), `vc.Net.TraceMoves` (every networked move's inputs on the client and the server, beside the corrections), `vc.Net.MoveFlush` (the owner's pending moves sent before a dodge's request, D170), `vc.Net.ClearUnresolvableBase` (G221: 0 replicates the terrain's collision as the base, the engine's), `vc.UI.*` (NPC health bars). The Exec functions `GiveItem`, `SpawnWorldItem`
 and `ToggleVoxelDebug` are on the controller and the character. Every name, default and meaning:
 `Documentation/EDITOR_CONSOLE_GUIDE.md` §4 at the project root. The `vox.*` QA commands that drive this plugin's pawn
 (`vox.TP`, `vox.AutoRun`, `vox.Fly`, `vox.Mine`, `vox.Chop`, `vox.EditMode`, `vox.Shoot`, ...) live in the game module.
@@ -1743,7 +1773,7 @@ Combat, Config, Cubic, Edit, EditMode, EquipmentLoop, Gather, Island, Map, NearC
 `Movement.WetLevel` and `AI.WeatherHold`; a search over frames' `AI.PathOverFrames` (G281); the bodies' `Appearance.*` (P6), `Anim.CreatureLocomotion` and
 `NPC.BodyBudgetAndHeldItem` (P7); the gait table's `Movement.GaitTable`, `Movement.GaitTableApplied` and
 `Movement.AimTurnEase` (the character refinement plan's C4), a dedicated server's join loads' `ServerJoinLoads.GatherJoinAssets`,
-`.OnlyWhereNothingDraws` and `.DressesWithoutLoading` (G321), the swim's entry's `Movement.SwimSettingsOnAnyEntry` (G314), `Appearance.AttachCorrection` (C1), `Anim.StanceWeight` (C2)
+`.OnlyWhereNothingDraws` and `.DressesWithoutLoading` (G321), the swim's entry's `Movement.SwimSettingsOnAnyEntry` (G314), the swim's speed's `Water.SwimSpeed.Plane` and `.Planet` (G322), `Appearance.AttachCorrection` (C1), `Anim.StanceWeight` (C2)
 and `Combat.AimCameraLocation` (C3); the bow's `Combat.LaunchAlongAimRay` and `Combat.Arrow.WindRule` (D83), the swing at the air's `Combat.Melee.HoldsMeleeWeapon` (G174), the guard's `Combat.Block.Rules` and
 `Combat.Block.GuardTakesFrontHits` (D94), `Combat.Block.WaitsForAttackRecovery` (D172), `Movement.FacesViewOnServer` (G256), `Anim.AimRaise` (D76) and `Anim.StanceFade` (D85); the attack flow's
 `Anim.RecoveryTime`, `Anim.AttackPressRule`, `Anim.AttackCombo` and `Combat.Melee.AcceptAttack` (D102-D107, G179); the sword moves'
