@@ -55,12 +55,12 @@ namespace
 
 	TAutoConsoleVariable<int32> CVarSwimSpeedAtOnce(
 		TEXT("vc.Move.SwimSpeedAtOnce"),
-		0,
+		1,
 		TEXT("How a change of the speed multiplier (the MoveSpeedMultiplier attribute: the cold, a slow) reaches a swimmer\n")
-		TEXT("(G322, D206). 0 (default): the swim keeps the multiplier its first move had until the pawn leaves the water,\n")
-		TEXT("the feel of before G322. 1: at once, from each move's own multiplier, as the walk's speeds take it. Under both a\n")
-		TEXT("client and the server swim with the same one (the move's multiplier; the entry's, which a correction carries).\n")
-		TEXT("Set it on every process."),
+		TEXT("(G322, D206). 1 (default, D206 (b)): at once, from each move's own multiplier, as the walk's speeds take it.\n")
+		TEXT("0: the swim keeps the multiplier its first move had until the pawn leaves the water, the feel of before G322.\n")
+		TEXT("Under both a client and the server swim with the same one (the move's multiplier; the entry's, which a\n")
+		TEXT("correction carries). For A/B runs; set it on every process."),
 		ECVF_Default);
 
 	/**

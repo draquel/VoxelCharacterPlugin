@@ -618,7 +618,7 @@ public:
 		return BaseWalkSpeed * SwimSpeedMultiplier * SpeedMultiplier;
 	}
 
-	/** @return Whether a change of the speed multiplier reaches a swimmer at once (vc.Move.SwimSpeedAtOnce 1, D206) or at its next entry (0) */
+	/** @return Whether a change of the speed multiplier reaches a swimmer at once (vc.Move.SwimSpeedAtOnce 1, the default, D206 (b)) or at its next entry (0) */
 	static bool IsSwimSpeedAtOnce();
 
 	/** @return The speed multiplier the current swim's first move had (G322); below 0 out of the water or before that move */

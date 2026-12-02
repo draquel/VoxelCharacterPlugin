@@ -506,15 +506,17 @@ re-mesh).
   behaviour, for A/B runs.
 - **The swim's speed and the speed multiplier (G322, D206).** Every swim move sets `MaxSwimSpeed` by one rule both
   machines compute (`ComputeSwimSpeed`): the walk's base speed times `VoxelSwimmingSpeedMultiplier` times a multiplier,
-  multiplied in the old order, so the multiplier 1 gives the old speed to the bit. `vc.Move.SwimSpeedAtOnce` chooses the
-  multiplier (D206): 0, the default, the one the swim's first move had (`SwimEntrySpeedMultiplier`), kept until the pawn
-  leaves the water, the feel of before; 1, each move's own (`MoveSpeedMultiplier`, G242), so a slow that starts or ends
-  during a swim reaches it at once, as it reaches a walker. The move's multiplier is the one the client sends with the
+  multiplied in the old order, so the multiplier 1 gives the old speed to the bit. The multiplier is each move's own
+  (`MoveSpeedMultiplier`, G242), so a slow that starts or ends during a swim reaches it at once, as it reaches a walker
+  (D206 (b), the user's choice on 2026-12-01, the default since). `vc.Move.SwimSpeedAtOnce 0` is the feel of before,
+  for A/B runs: the multiplier the swim's first move had (`SwimEntrySpeedMultiplier`), kept until the pawn leaves the
+  water. The move's multiplier is the one the client sends with the
   move and the server takes, so a swim that starts at the same move on both machines has the same entry multiplier;
   where the two enter the water at different moves the server corrects the client, and the correction carries the
   server's entry multiplier (the move response: a bit for none, a bit for 1, else the float), which the client takes
-  (`ClientHandleMoveResponse`) before it replays its moves. A simulated proxy runs no moves; under 1 it takes the
-  attribute's change for its animation. Before G322 `ApplySwimSettings` set the speed on entry only, from each
+  (`ClientHandleMoveResponse`) before it replays its moves (under 0 the swim goes on at it; under 1 the entry
+  multiplier is kept but unused). A simulated proxy runs no moves; under 1 it takes the attribute's change for its
+  animation. Before G322 `ApplySwimSettings` set the speed on entry only, from each
   machine's own attribute: a slow the server set in the frame it put the pawn into the water (the client entering by
   the server's correction, G314's way in) reached the server's swim only, and the client swam at 360 uu/s against the
   server's 306 for the whole swim. The swim's own acceleration over its drag (about 171 uu/s) is under both caps, so
@@ -531,7 +533,11 @@ re-mesh).
   under 1 on the dedicated server (the teleport corrected twice; one of 2.3 uu walking in); under 1 the slow in the
   middle of the swim took both machines to 306. A server process and a `-game` client walking from the start into the sea (`server_process_ab.py --heading=0.1:1:0`,
   the switch alternated over three rounds): 4, 11 and 7 corrections under 0, 11, 6 and 8 under 1, none over 10 uu, as
-  before the change. Tests `VoxelCharacter.Water.SwimSpeed.Plane` and
+  before the change. When the default became 1 (D206 (b), 2026-12-02) the same walk ran six rounds before and six after:
+  it carries the weather's cold (0.85) until about 16 s into the swim, so under 0 the swim stays at 306 uu/s to its end
+  and under 1 it goes back to 360 as the cold ends; in all 24 runs no swim move at a different speed on the two machines
+  (about 2,500 a run), and the corrections were 4 to 11 under 0 and 5 to 10 under 1 (means 7.5 and 6.8 before, 7.8 and
+  6.3 after), the swim's none over 10.3 uu. Tests `VoxelCharacter.Water.SwimSpeed.Plane` and
   `.Planet` (headless: the switch's two values with a slow starting and ending during a swim, red on `dev` for the at
   once side; the speed to the bit at the multiplier 1 on every move).
 - **The current.** A river reach carries a swimmer downstream at the river's own speed (the hydrology plan's H6,

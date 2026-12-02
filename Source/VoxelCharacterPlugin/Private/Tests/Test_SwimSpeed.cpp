@@ -177,11 +177,14 @@ namespace VCSwimSpeedTest
 		const int32 Before = AtOnce ? AtOnce->GetInt() : -1;
 		for (const int32 Value : { 0, 1 })
 		{
+			const FString Mode = FString::Printf(TEXT("vc.Move.SwimSpeedAtOnce %d"), Value);
 			if (AtOnce)
 			{
+				// Both values in every run, whatever the default (1 since D206 (b)); a value set at the console outranks
+				// this one, so the side is checked rather than assumed.
 				AtOnce->Set(Value, ECVF_SetByCode);
+				Test.TestEqual(*Say(FString::Printf(TEXT("%s: the switch reads the value the side sets"), *Mode)), AtOnce->GetInt(), Value);
 			}
-			const FString Mode = FString::Printf(TEXT("vc.Move.SwimSpeedAtOnce %d"), Value);
 			auto Check = [&](const TCHAR* What, float Expected)
 			{
 				Test.TestTrue(*Say(FString::Printf(TEXT("%s: %s: the swim speed %.4f, expected %.4f"), *Mode, What, Move->MaxSwimSpeed, Expected)),
