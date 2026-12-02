@@ -13,7 +13,8 @@
 #include "Engine/SkeletalMesh.h"
 #include "GameFramework/Character.h"
 #include "HAL/IConsoleManager.h"
-#include "Testing/VCTestWorld.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
 #include "UObject/GarbageCollection.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectGlobals.h"
@@ -73,10 +74,32 @@ namespace VCServerJoinLoadsTest
 		}
 	}
 
+	/**
+	 * A transient game world, its actors initialized for play but play not begun (a character in it needs no BeginPlay
+	 * here), destroyed with it.
+	 */
+	struct FTestWorld
+	{
+		UWorld* World = nullptr;
+		explicit FTestWorld(const TCHAR* Name)
+		{
+			World = UWorld::CreateWorld(EWorldType::Game, false, Name);
+			GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+			World->InitializeActorsForPlay(FURL());
+		}
+		~FTestWorld()
+		{
+			GEngine->DestroyWorldContext(World);
+			World->DestroyWorld(false);
+		}
+		FTestWorld(const FTestWorld&) = delete;
+		FTestWorld& operator=(const FTestWorld&) = delete;
+	};
+
 	/** The state the latent steps share. */
 	struct FState
 	{
-		TUniquePtr<VCTesting::FPlayWorld> Play;
+		TUniquePtr<FTestWorld> Play;
 		TWeakObjectPtr<UVCServerJoinLoads> Loads;
 		double Deadline = 0.0;
 	};
@@ -98,7 +121,7 @@ bool FVCServerJoinLoads_GatherJoinAssets::RunTest(const FString& Parameters)
 
 	// The project's own: the settings name Kellan for the smooth worlds and the low-poly body for the block worlds and by
 	// default, so a block world loads no MetaHuman ahead, a smooth one Kellan's, and a world whose mode is unknown both
-	const TSoftObjectPtr<UVCCharacterAppearance> Kellan(FSoftObjectPath(VCServerJoinLoadsTest::KellanPath));
+	const TSoftObjectPtr<UVCCharacterAppearance> Kellan{FSoftObjectPath(VCServerJoinLoadsTest::KellanPath)};
 	const TArray<TSoftObjectPtr<UVCCharacterAppearance>> Unknown = UVCServerJoinLoads::NamedAppearances(nullptr, false, EMeshingMode::Cubic);
 	TestTrue(TEXT("A world of unknown meshing: Kellan among them"), Unknown.Contains(Kellan));
 	TestTrue(TEXT("Dual Contouring: Kellan"), UVCServerJoinLoads::NamedAppearances(nullptr, true, EMeshingMode::DualContouring).Contains(Kellan));
@@ -111,7 +134,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCServerJoinLoads_OnlyWhereNothingDraws, "Voxe
 bool FVCServerJoinLoads_OnlyWhereNothingDraws::RunTest(const FString& Parameters)
 {
 	TestFalse(TEXT("No world draws"), UVCServerJoinLoads::IsDrawlessWorld(nullptr));
-	VCTesting::FPlayWorld Play(TEXT("VCServerJoinStandalone"), true);
+	VCServerJoinLoadsTest::FTestWorld Play(TEXT("VCServerJoinStandalone"));
 	UVCServerJoinLoads* Loads = Play.World ? Play.World->GetSubsystem<UVCServerJoinLoads>() : nullptr;
 	if (!TestNotNull(TEXT("A game world has the join loads"), Loads))
 	{
@@ -141,7 +164,7 @@ bool FVCServerJoinLoads_DressesWithoutLoading::RunTest(const FString& Parameters
 		return true;
 	}
 	TSharedRef<FState> State = MakeShared<FState>();
-	State->Play = MakeUnique<VCTesting::FPlayWorld>(TEXT("VCServerJoinDrawless"), true);
+	State->Play = MakeUnique<FTestWorld>(TEXT("VCServerJoinDrawless"));
 	UVCServerJoinLoads* Loads = State->Play->World ? State->Play->World->GetSubsystem<UVCServerJoinLoads>() : nullptr;
 	if (!TestNotNull(TEXT("The join loads"), Loads))
 	{
