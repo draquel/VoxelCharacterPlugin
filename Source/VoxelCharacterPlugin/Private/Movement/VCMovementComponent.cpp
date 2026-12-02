@@ -585,12 +585,13 @@ void UVCMovementComponent::TraceMove(const TCHAR* Side, float TimeStamp, float D
 	}
 	const FHitResult& Floor = CurrentFloor.HitResult;
 	UE_LOG(LogVoxelCharacter, Log,
-		TEXT("[VCMove] %s %s t=%.4f dt=%.4f loc=(%.2f,%.2f,%.2f) vel=(%.2f,%.2f,%.2f) acc=(%.1f,%.1f) mode=%d fric=%.3f scale=%.4f wet=%.4f surf=%d maxspd=%.2f maxacc=%.1f brake=%.1f air=(%.0f,%.0f) floor=%s z=%.2f n=%.4f"),
+		TEXT("[VCMove] %s %s t=%.4f dt=%.4f loc=(%.2f,%.2f,%.2f) vel=(%.2f,%.2f,%.2f) acc=(%.1f,%.1f) mode=%d fric=%.3f scale=%.4f wet=%.4f surf=%d maxspd=%.2f maxacc=%.1f brake=%.1f air=(%.0f,%.0f) floor=%s z=%.2f n=%.4f swim=%.4f mult=%.4f"),
 		Side, *CharacterOwner->GetName(), TimeStamp, DeltaTime,
 		UpdatedComponent->GetComponentLocation().X, UpdatedComponent->GetComponentLocation().Y, UpdatedComponent->GetComponentLocation().Z,
 		Velocity.X, Velocity.Y, Velocity.Z, Acceleration.X, Acceleration.Y, static_cast<int32>(MovementMode.GetValue()),
 		GroundFriction, GroundFrictionScale, CachedWeatherWetness, static_cast<int32>(CurrentSurfaceType), MaxWalkSpeed, MaxAcceleration,
-		BrakingDecelerationWalking, MoveWindAir.X, MoveWindAir.Y, *GetNameSafe(Floor.GetComponent()), Floor.ImpactPoint.Z, Floor.ImpactNormal.Z);
+		BrakingDecelerationWalking, MoveWindAir.X, MoveWindAir.Y, *GetNameSafe(Floor.GetComponent()), Floor.ImpactPoint.Z, Floor.ImpactNormal.Z,
+		MaxSwimSpeed, MoveSpeedMultiplier);
 }
 
 void UVCMovementComponent::MoveAutonomous(float ClientTimeStamp, float DeltaTime, uint8 CompressedFlags, const FVector& NewAccel)
