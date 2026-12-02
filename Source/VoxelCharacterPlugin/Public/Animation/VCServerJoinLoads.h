@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "UObject/SoftObjectPath.h"
+#include "VoxelCoreTypes.h"
 #include "VCServerJoinLoads.generated.h"
 
 class AGameModeBase;
@@ -22,7 +23,7 @@ struct FStreamableHandle;
  * the frame that answered the join: 9.1 to 9.6 s on VoxelDemo's server process, every player on the server frozen.
  *
  * On a dedicated server's game world, at its BeginPlay, this loads in the background the action sets the settings name
- * and the appearances the settings and the game mode name; for an appearance with no BodyMesh it loads the parts class,
+ * and the appearances a player is given there without a choice of their own (NamedAppearances); for an appearance with no BodyMesh it loads the parts class,
  * reads its body component's mesh and keeps the mesh alone (the class is let go: the collector frees the parts).
  * UVCAppearanceComponent asks it for the body (FindServerBody) and loads no parts class when it has one. A listen server,
  * a client, a standalone game and PIE's clients draw the body and load as before. `vc.Server.LoadAhead 0` gives the old
@@ -64,19 +65,22 @@ public:
 	/**
 	 * Pure: the assets a player's join loads on a dedicated server, from the project's settings and the game mode.
 	 * @param ActionSets   The settings' player action sets
-	 * @param Appearances  The appearances the settings and the game mode name (nulls are skipped)
+	 * @param Appearances  The appearances a player is given there (NamedAppearances; nulls are skipped)
 	 * @return Their paths, each once
 	 */
 	static TArray<FSoftObjectPath> GatherJoinAssets(TConstArrayView<TSoftObjectPtr<UVCActionAnimSet>> ActionSets,
 		TConstArrayView<TSoftObjectPtr<UVCCharacterAppearance>> Appearances);
 
 	/**
-	 * The appearances a player can be given on this world without a choice of their own: the settings' default and per
-	 * meshing mode, and the game mode's.
-	 * @param GameMode The world's game mode (null: the settings' alone)
+	 * The appearances a player can be given on a world without a choice of their own, as AVCPlayerState::ResolveAppearance
+	 * picks them: the game mode's, the settings' for the world's meshing mode (every mode's when the world's is not known),
+	 * and the settings' default.
+	 * @param GameMode  The world's game mode (null: the settings' alone)
+	 * @param bHasWorld Whether the voxel world's meshing mode is known
+	 * @param Meshing   The voxel world's meshing mode
 	 * @return The appearances, each once, no null
 	 */
-	static TArray<TSoftObjectPtr<UVCCharacterAppearance>> NamedAppearances(const AGameModeBase* GameMode);
+	static TArray<TSoftObjectPtr<UVCCharacterAppearance>> NamedAppearances(const AGameModeBase* GameMode, bool bHasWorld, EMeshingMode Meshing);
 
 	/**
 	 * Marks this subsystem's world as one that draws nothing, for a test in a standalone world (a dedicated server's world

@@ -96,10 +96,14 @@ bool FVCServerJoinLoads_GatherJoinAssets::RunTest(const FString& Parameters)
 		&& Paths[1] == SetB.ToSoftObjectPath() && Paths[2] == Look.ToSoftObjectPath());
 	TestEqual(TEXT("Nothing named, nothing to load"), UVCServerJoinLoads::GatherJoinAssets({}, {}).Num(), 0);
 
-	// The project's own: the settings name Kellan (smooth worlds) and the low-poly body
-	const TArray<TSoftObjectPtr<UVCCharacterAppearance>> Named = UVCServerJoinLoads::NamedAppearances(nullptr);
-	TestTrue(TEXT("The settings' appearances include Kellan"), Named.Contains(TSoftObjectPtr<UVCCharacterAppearance>(FSoftObjectPath(VCServerJoinLoadsTest::KellanPath))));
-	TestFalse(TEXT("No null among them"), Named.ContainsByPredicate([](const TSoftObjectPtr<UVCCharacterAppearance>& Each) { return Each.IsNull(); }));
+	// The project's own: the settings name Kellan for the smooth worlds and the low-poly body for the block worlds and by
+	// default, so a block world loads no MetaHuman ahead, a smooth one Kellan's, and a world whose mode is unknown both
+	const TSoftObjectPtr<UVCCharacterAppearance> Kellan(FSoftObjectPath(VCServerJoinLoadsTest::KellanPath));
+	const TArray<TSoftObjectPtr<UVCCharacterAppearance>> Unknown = UVCServerJoinLoads::NamedAppearances(nullptr, false, EMeshingMode::Cubic);
+	TestTrue(TEXT("A world of unknown meshing: Kellan among them"), Unknown.Contains(Kellan));
+	TestTrue(TEXT("Dual Contouring: Kellan"), UVCServerJoinLoads::NamedAppearances(nullptr, true, EMeshingMode::DualContouring).Contains(Kellan));
+	TestFalse(TEXT("A block world: no Kellan"), UVCServerJoinLoads::NamedAppearances(nullptr, true, EMeshingMode::Cubic).Contains(Kellan));
+	TestFalse(TEXT("No null among them"), Unknown.ContainsByPredicate([](const TSoftObjectPtr<UVCCharacterAppearance>& Each) { return Each.IsNull(); }));
 	return true;
 }
 

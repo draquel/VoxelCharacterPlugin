@@ -14,14 +14,16 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/IConsoleManager.h"
+#include "VoxelChunkManager.h"
 #include "VoxelCharacterPlugin.h"
+#include "VoxelWorldConfiguration.h"
 
 namespace
 {
 	TAutoConsoleVariable<int32> CVarServerLoadAhead(
 		TEXT("vc.Server.LoadAhead"),
 		1,
-		TEXT("A/B (G321): 1 a dedicated server loads in the background, as its world begins play, what a player's join loads there: the player's action sets and the appearances the settings and the game mode name, and for an appearance with no BodyMesh only its parts class's body mesh (the class, a MetaHuman's face, grooms and outfit, is let go); a join then loads nothing of them and dresses the pawn with the body read ahead. 0 the old path: the join loads them synchronously inside the frame that answers it (9.1 to 9.6 s on VoxelDemo's server process). Read when the world begins play and at each dressing. Listen servers, clients and standalone games are unchanged either way."),
+		TEXT("A/B (G321): 1 a dedicated server loads in the background, as its world begins play, what a player's join loads there: the player's action sets and the appearances a player is given there (the game mode's, the settings' for the world's meshing mode, their default), and for an appearance with no BodyMesh only its parts class's body mesh (the class, a MetaHuman's face, grooms and outfit, is let go); a join then loads nothing of them and dresses the pawn with the body read ahead. 0 the old path: the join loads them synchronously inside the frame that answers it (9.1 to 9.6 s on VoxelDemo's server process). Read when the world begins play and at each dressing. Listen servers, clients and standalone games are unchanged either way."),
 		ECVF_Default);
 }
 
@@ -56,19 +58,22 @@ void UVCServerJoinLoads::Deinitialize()
 	Super::Deinitialize();
 }
 
-TArray<TSoftObjectPtr<UVCCharacterAppearance>> UVCServerJoinLoads::NamedAppearances(const AGameModeBase* GameMode)
+TArray<TSoftObjectPtr<UVCCharacterAppearance>> UVCServerJoinLoads::NamedAppearances(const AGameModeBase* GameMode, bool bHasWorld, EMeshingMode Meshing)
 {
 	const UVCSettings& Settings = UVCSettings::Get();
 	TArray<TSoftObjectPtr<UVCCharacterAppearance>> Out;
-	Out.AddUnique(Settings.DefaultPlayerAppearance);
-	for (const TPair<EMeshingMode, TSoftObjectPtr<UVCCharacterAppearance>>& Pair : Settings.PlayerAppearanceByMeshing)
-	{
-		Out.AddUnique(Pair.Value);
-	}
 	if (const AVCGameModeBase* VCGameMode = Cast<AVCGameModeBase>(GameMode))
 	{
 		Out.AddUnique(VCGameMode->PlayerAppearance);
 	}
+	for (const TPair<EMeshingMode, TSoftObjectPtr<UVCCharacterAppearance>>& Pair : Settings.PlayerAppearanceByMeshing)
+	{
+		if (!bHasWorld || Pair.Key == Meshing)
+		{
+			Out.AddUnique(Pair.Value);
+		}
+	}
+	Out.AddUnique(Settings.DefaultPlayerAppearance);
 	Out.RemoveAll([](const TSoftObjectPtr<UVCCharacterAppearance>& Each) { return Each.IsNull(); });
 	return Out;
 }
@@ -111,9 +116,12 @@ bool UVCServerJoinLoads::StartLoadsAhead()
 		UE_LOG(LogVoxelCharacter, Warning, TEXT("Server join loads: no asset manager: nothing is loaded ahead, a join loads it."));
 		return false;
 	}
+	// The world's meshing mode, as the player state reads it to pick an appearance (a block world gives no MetaHuman)
 	const UWorld* World = GetWorld();
+	const UVoxelChunkManager* ChunkManager = World ? UVoxelChunkManager::Find(World, /*bRequireInitialized=*/ false) : nullptr;
+	const UVoxelWorldConfiguration* Config = ChunkManager ? ChunkManager->GetConfiguration() : nullptr;
 	const TArray<FSoftObjectPath> Paths = GatherJoinAssets(UVCSettings::Get().PlayerActionAnimSets,
-		NamedAppearances(World ? World->GetAuthGameMode() : nullptr));
+		NamedAppearances(World ? World->GetAuthGameMode() : nullptr, Config != nullptr, Config ? Config->MeshingMode : EMeshingMode::Cubic));
 	if (Paths.Num() == 0)
 	{
 		return false;
