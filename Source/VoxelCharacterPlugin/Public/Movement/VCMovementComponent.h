@@ -605,6 +605,35 @@ public:
 	float GetMoveSpeedMultiplier() const { return MoveSpeedMultiplier; }
 
 	/**
+	 * Pure: a swimmer's top speed (G322), the one rule every machine computes MaxSwimSpeed by: the walk's base speed
+	 * times VoxelSwimmingSpeedMultiplier times a speed multiplier, multiplied in that order so the multiplier 1 gives the
+	 * swim's speed of before G322 to the bit.
+	 * @param BaseWalkSpeed The walk's base speed (BaseMaxWalkSpeed)
+	 * @param SwimSpeedMultiplier VoxelSwimmingSpeedMultiplier
+	 * @param SpeedMultiplier The move's speed multiplier (vc.Move.SwimSpeedAtOnce 1) or the one the swim's first move had (0)
+	 * @return The swim's top speed, uu/s
+	 */
+	static float ComputeSwimSpeed(float BaseWalkSpeed, float SwimSpeedMultiplier, float SpeedMultiplier)
+	{
+		return BaseWalkSpeed * SwimSpeedMultiplier * SpeedMultiplier;
+	}
+
+	/** @return Whether a change of the speed multiplier reaches a swimmer at once (vc.Move.SwimSpeedAtOnce 1, D206) or at its next entry (0) */
+	static bool IsSwimSpeedAtOnce();
+
+	/** @return The speed multiplier the current swim's first move had (G322); below 0 out of the water or before that move */
+	float GetSwimEntrySpeedMultiplier() const { return SwimEntrySpeedMultiplier; }
+
+	/** On the server: the swim's entry multiplier at the move a pending correction is for, which the correction carries (G322). */
+	float GetCorrectionSwimEntrySpeedMultiplier() const { return CorrectionSwimEntrySpeedMultiplier; }
+
+	/**
+	 * The engine's handling of the server's response, then, for a correction, the swim's entry multiplier it carries
+	 * (G322): a client put into swimming by the correction, or corrected while swimming, swims with the server's.
+	 */
+	virtual void ClientHandleMoveResponse(const FCharacterMoveResponseDataContainer& MoveResponse) override;
+
+	/**
 	 * Pure: the air a move carries, the wind times the exposure rounded to whole uu/s per axis within an int16, so the
 	 * client simulates with exactly what the move data sends (G220).
 	 * @param Air The wind at the pawn times its exposure, world uu/s
@@ -1176,11 +1205,16 @@ protected:
 	virtual void OnMovementModeChanged(EMovementMode PreviousMovementMode, uint8 PreviousCustomMode) override;
 
 	/**
-	 * The swim's settings, on entering swimming: MaxSwimSpeed (the walk's base speed times VoxelSwimmingSpeedMultiplier
-	 * and the GAS speed multiplier), Buoyancy, BrakingDecelerationSwimming and MaxAcceleration from the Swimming*
-	 * properties. The gait table leaves a swimmer's values alone, so they hold until the pawn leaves the water.
+	 * The swim's settings, on entering swimming: MaxSwimSpeed (ComputeSwimSpeed with the GAS speed multiplier, until the
+	 * swim's first move sets it from the move's, G322), Buoyancy, BrakingDecelerationSwimming and MaxAcceleration from
+	 * the Swimming* properties. The gait table leaves a swimmer's values alone, so they hold until the pawn leaves the water.
 	 */
 	void ApplySwimSettings();
+
+	/** The engine's handling of a client's move error, then the swim's entry multiplier a correction it records carries (G322). */
+	using Super::ServerMoveHandleClientError;
+	virtual void ServerMoveHandleClientError(float ClientTimeStamp, float DeltaTime, const FVector& Accel, const FVector& RelativeClientLocation,
+		FMovementBaseInterfaceData* ClientMovementBaseInterfaceData, FName ClientBaseBoneName, uint8 ClientMovementMode) override;
 
 public:
 	/** The eased face-aim flip's turn while it is pending (C4), else the engine's rotation. Public as the engine's is. */
@@ -1236,6 +1270,25 @@ protected:
 	/** On the server: the multiplier's value before its last change, and the world time of that change (G242; -1 = none). */
 	float PreviousGASSpeedMultiplier = 1.f;
 	double GASSpeedMultiplierChangedSeconds = -1.0;
+
+	/**
+	 * The speed multiplier the current swim's first move had (G322): the swim keeps it under vc.Move.SwimSpeedAtOnce 0.
+	 * Below 0 out of the water and from an entry until the swim's first move takes it (PerformMovement); a correction
+	 * gives the server's (ClientHandleMoveResponse), so a client and the server swim with the same one.
+	 */
+	float SwimEntrySpeedMultiplier = -1.f;
+
+	/** On the server: SwimEntrySpeedMultiplier at the move the pending correction is for (ServerMoveHandleClientError, G322). */
+	float CorrectionSwimEntrySpeedMultiplier = -1.f;
+
+	/** On a client: set when the response being handled was taken as a correction (OnClientCorrectionReceived, G322). */
+	bool bSwimCorrectionTaken = false;
+
+	/**
+	 * MaxSwimSpeed from ComputeSwimSpeed with the move's multiplier (vc.Move.SwimSpeedAtOnce 1) or the swim's entry
+	 * one (0), taking the move's as the entry one at the swim's first move (G322). Swimming only.
+	 */
+	void UpdateSwimSpeed();
 
 	/** Was the character grounded last frame? Used for floor grace logic. */
 	bool bWasGroundedLastFrame = false;
