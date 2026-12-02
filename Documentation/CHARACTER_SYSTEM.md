@@ -1,6 +1,6 @@
 # Character System
 
-> State as of 2026-11-02 (code review CR5); NPCs' path searches as of 2026-11-24 (G281); the graph nodes' module as of 2026-11-27 (G284, D197, D200); Water as of 2026-11-13 (the water plan's W1); the current as of 2026-11-15 (the hydrology plan's H6). Terms: `Documentation/GLOSSARY.md`.
+> State as of 2026-11-02 (code review CR5); what a dedicated server loads of a player as of 2026-12-01 (G321); NPCs' path searches as of 2026-11-24 (G281); the graph nodes' module as of 2026-11-27 (G284, D197, D200); Water as of 2026-11-13 (the water plan's W1); the current as of 2026-11-15 (the hydrology plan's H6). Terms: `Documentation/GLOSSARY.md`.
 
 VoxelCharacterPlugin is the player and NPC layer of the project: the character, its controller, player state and game
 mode, the movement component and camera, input, combat on GAS, NPC AI, surface gameplay (dig, place, chop, rest, craft)
@@ -30,6 +30,7 @@ Paths are under `Source/VoxelCharacterPlugin/Public/` (headers) and `Private/` (
 | Animation | `UVCActionMontageComponent`, `UVCActionAnimSet`, `UVCAnimNotify_ActionHit` | The action montages of both character classes: the owner's at input, everyone else's by multicast, hit reacts, deaths and get-ups from the combat events; a set's montages per action; the moment an action lands |
 | Animation | `UVCAnimNotify_ActionTravelled`, `UVCAnimMetaData_CarriesCapsule` | Where a dodge's or a roll's travel is 90 % done (the server's immunity ends there); the flag on a montage whose root motion carries the capsule with movement input too (D168) |
 | Animation | `UVCCharacterAppearance`, `UVCAppearanceComponent` | A body as data (a mesh, or a MetaHuman's Blueprint whose parts dress it) and the component that dresses both character classes in one (Appearance, below) |
+| Animation | `UVCServerJoinLoads` | On a dedicated server's world, what a player's join loads, loaded ahead as the world begins play: the action sets, the named appearances and the body read from a parts class, the class let go (Appearance, below; G321) |
 | Animation | `UVCLocomotionAnimInstance`, `UVCLocomotionClipSet` | The player's locomotion as a state machine of our own over the Essential Animation packs (`vc.Anim.Locomotion 2`, the default; the locomotion state machine plan): the anim instance that resolves the held set's clips and computes the rules, and a set's full-body clips (Animation, below) |
 | Animation | `UVCLocomotionAnimSet` | An animal's locomotion for the creature template AnimBP: its blend space by speed, the run's own speed, its idle variant (NPCs, below) |
 | Animation | `FVCAnimNode_FootBoneIK` (its graph node `UVCAnimGraphNode_FootBoneIK` in `VoxelCharacterAnimGraph`, G284) | Foot placement on the foot bones, for a body without the Mannequin's `ik_foot` bones (a MetaHuman's) |
@@ -1024,7 +1025,42 @@ modules: a MetaHuman arrives as content.
   pawn, swaps the anim class and links the held items' layers again. `SetChosenAppearance` (server) sets the player's
   choice, saved in `FVCPlayerSaveState::ChosenAppearance`; a save without one takes the rule.
 - **A dedicated server** spawns no parts and draws nothing: the body is the appearance's `BodyMesh`, else the mesh of
-  the parts class's own body component (read from the class), so the server animates the skeleton its clients do.
+  the parts class's own body component, so the server animates the skeleton its clients do (the same mesh, its physics
+  asset, so a corpse's replicated pose fits the clients' copies).
+- **What a dedicated server loads of a player, and when** (G321, 2026-12-01). A join spawns the pawn, whose BeginPlay
+  loads the player's action sets (`UVCSettings::PlayerActionAnimSets`: the montages the server times and plays for
+  their root motion), and dresses it. Every one of those loads was synchronous, inside the frame that answered the
+  join, while every player already on the server stood frozen: on `VoxelDemo`'s server process (`UnrealEditor.exe
+  -server`, uncooked) the first join's frame was 7,856 to 8,090 ms (9,973 in the machine's first session, cold),
+  3.9 s of it the five action sets (Unarmed 2.2 s) and 4.2 s `BP_Kellan`, Kellan's parts class, loaded to read its `Body` component's mesh: the face, its control
+  rigs and RigLogic, the grooms, the hoodie, none of which a server draws or reads. The collector freed the class
+  again, so a later join loaded it again (2,667 ms with the same appearance). Now `UVCServerJoinLoads`, a world
+  subsystem, loads them ahead on a dedicated server's world as it begins play, in the background: the action sets and
+  the appearances a player is given there without a choice of their own (the game mode's, the settings' for the world's
+  meshing mode, so a block world loads no MetaHuman, and their default), and for one with no `BodyMesh` its parts class,
+  whose `Body` component's mesh it keeps (the class is let go and collected). The world's loading priority is raised
+  until it ends (`bHighPriorityLoadingLocal`: 20 ms of async loading a frame instead of 5). A join then loads nothing:
+  the action sets are in memory, and `UVCAppearanceComponent::ApplyAppearance` takes the body read ahead
+  (`FindServerBody`) and asks for no parts class. What the server computes is the same: the body is the same mesh;
+  the sword's and the bow's traces start at the eyes (`GetActorEyesViewPoint`), not at a socket; montages, their
+  notifies' times, root motion and the hit reactions come from the action sets, loaded as before; nothing on a server
+  ever read the parts (they were never spawned there). A listen server, a client, a standalone game and PIE's clients
+  dress and load as before (PIE's dedicated server world is a dedicated server's by its net mode and loads ahead too);
+  a join in the server's first 23 s, before the loads ahead end, waits for them inside its frame as before.
+  `vc.Server.LoadAhead 0` gives the old path. **Results** (`server_process.py`, the two sides alternated in one
+  arrangement, four sessions a side, each with a late joiner, and two a side with a low-poly first player): the first
+  join's frame 7,761 to 8,708 ms on the old path (984 packages loaded in it) against 120 to 140 ms (none); a late join
+  in the same appearance 110 to 2,602 ms (110 when the collector had not yet freed the parts class) against 128 to 182;
+  a low-poly first player, then a late Kellan, 3,876 to 4,089 and 5,546 to 6,166 ms against under 100 to 108 and 125
+  to 135. What is left in a join's frame (a trace) is about 80 to 95 ms of work with nothing loaded: the body mesh set
+  and its animation initialized, the pawn's spawn, and at the first join the GAS cue library's scan; the rest of the
+  frame is the server's 30 Hz pacing. The client's wait from its map to its pawn: 12.8 to 14.7 s against 5.2 to 5.3 s,
+  the rest the client's own first loads (it draws: G330). The cost moved to the start: the loads ahead end 22.6 to
+  23.8 s after the server's first log line (its ready mark 15.8 to 16.9 s, as before); while they run its longest
+  frame is 785 to 1,036 ms against 172 to 254 (the body mesh's own post-process AnimBP, `m_med_nrw_animbp`, made in
+  one piece; nobody is on the server then); and it holds about 900 MB more before its first player (3,003 to 3,040 MB
+  private against 2,106 to 2,125), which the old path loads at that join: 10 s after it both hold 3.2 GB. Tests
+  `VoxelCharacter.ServerJoinLoads.*`.
 - **Outfit physics** falls along the movement's gravity: each tick while there are any, the component points the
   gravity of every rigid-body node in the worn meshes' anim and post-process instances, and of their cloth, along the
   movement's. The engine's take world Z, so at a planet's equator the hoodie's drawstrings stood out sideways; now they
@@ -1680,7 +1716,7 @@ minimap's refill rule (G64): `MAP_UI_WIDGETS.md`.
 | Progression | Server | `Progression` on the player state |
 | View mode | The local player's machine; its rotation rule also the server's (`Server_SetFacesView`, G256) | Not replicated (G87); other machines draw third person |
 | Action set | Server (the equipment) | Derived on every machine from the replicated equipment slots |
-| Appearance | Server (`AVCPlayerState::ResolveAppearance`: the player's choice, the game mode's, the settings') | `Appearance` on the player state; every machine dresses the pawn; a dedicated server sets the body mesh only |
+| Appearance | Server (`AVCPlayerState::ResolveAppearance`: the player's choice, the game mode's, the settings') | `Appearance` on the player state; every machine dresses the pawn; a dedicated server sets the body mesh only, read ahead (G321) |
 | Action montages | The owner at input; the server for what it accepted | One unreliable multicast, skipped by the owner for its own actions (D49); the melee damage on the server at the montage's hit time; a draw let go too early stopped by a reliable multicast |
 | The bow's draw and shot | Server (`UVCRangedAttackAbility`: the draw's time, the arrow used, the spawn) | The activation and the input release over the ability system component, in order; the owner's montages at input, the others' from the server |
 | Arrows | Server (spawned there, no client prediction, D54) | A replicated actor: its flight, mesh and stuck state; hits and damage on the server |
@@ -1706,7 +1742,8 @@ type, the node's class path and its redirect, the two Blueprints holding and com
 Combat, Config, Cubic, Edit, EditMode, EquipmentLoop, Gather, Island, Map, NearClip, Plane, Planet, Progression, Respawn, Save, Spawn, Terrain, ViewMode, Water, WorldEdge; the weather's `Movement.WindPush`,
 `Movement.WetLevel` and `AI.WeatherHold`; a search over frames' `AI.PathOverFrames` (G281); the bodies' `Appearance.*` (P6), `Anim.CreatureLocomotion` and
 `NPC.BodyBudgetAndHeldItem` (P7); the gait table's `Movement.GaitTable`, `Movement.GaitTableApplied` and
-`Movement.AimTurnEase` (the character refinement plan's C4), the swim's entry's `Movement.SwimSettingsOnAnyEntry` (G314), `Appearance.AttachCorrection` (C1), `Anim.StanceWeight` (C2)
+`Movement.AimTurnEase` (the character refinement plan's C4), a dedicated server's join loads' `ServerJoinLoads.GatherJoinAssets`,
+`.OnlyWhereNothingDraws` and `.DressesWithoutLoading` (G321), the swim's entry's `Movement.SwimSettingsOnAnyEntry` (G314), `Appearance.AttachCorrection` (C1), `Anim.StanceWeight` (C2)
 and `Combat.AimCameraLocation` (C3); the bow's `Combat.LaunchAlongAimRay` and `Combat.Arrow.WindRule` (D83), the swing at the air's `Combat.Melee.HoldsMeleeWeapon` (G174), the guard's `Combat.Block.Rules` and
 `Combat.Block.GuardTakesFrontHits` (D94), `Combat.Block.WaitsForAttackRecovery` (D172), `Movement.FacesViewOnServer` (G256), `Anim.AimRaise` (D76) and `Anim.StanceFade` (D85); the attack flow's
 `Anim.RecoveryTime`, `Anim.AttackPressRule`, `Anim.AttackCombo` and `Combat.Melee.AcceptAttack` (D102-D107, G179); the sword moves'

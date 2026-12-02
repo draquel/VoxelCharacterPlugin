@@ -49,6 +49,13 @@ public:
 	/** @return The spawned parts actor (a MetaHuman's Blueprint) whose meshes dress the body; null when none */
 	const AActor* GetPartsActor() const { return PartsActor; }
 
+	/**
+	 * How many times a dressing has asked for an appearance's parts class (loading it when it is not in memory), over the
+	 * process: a test reads it around a dressing (G321: a dedicated server that read the body ahead asks for none).
+	 * @return The count
+	 */
+	static int32 GetPartsClassRequests() { return PartsClassRequests; }
+
 	/** @return The anim class the worn appearance names; null when it names none */
 	UClass* GetAppearanceAnimClass() const;
 
@@ -183,4 +190,7 @@ private:
 	TArray<TObjectPtr<UMaterialInterface>> OriginalMaterials;
 
 	bool bCapturedOriginal = false;
+
+	/** GetPartsClassRequests' count. */
+	static int32 PartsClassRequests;
 };
