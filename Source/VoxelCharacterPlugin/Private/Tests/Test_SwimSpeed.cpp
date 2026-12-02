@@ -131,6 +131,7 @@ namespace VCSwimSpeedTest
 		if (!Test.TestTrue(*Say(TEXT("the lake's columns hold flagged water (non-vacuous)")), Manager->GetVoxelAt(Start).HasWaterFlag()
 			&& Manager->GetVoxelAt(AtLevel(900.0, 0.0, Level - 120.0)).HasWaterFlag()))
 		{
+			W.World->EndPlay(EEndPlayReason::Quit); // the world began play (NotifyBeginPlay)
 			W.Stop();
 			return;
 		}
@@ -138,6 +139,7 @@ namespace VCSwimSpeedTest
 		UVCMovementComponent* Move = Character ? Cast<UVCMovementComponent>(Character->GetCharacterMovement()) : nullptr;
 		if (!Test.TestNotNull(*Say(TEXT("a pawn spawns in the lake")), Move))
 		{
+			W.World->EndPlay(EEndPlayReason::Quit); // the world began play (NotifyBeginPlay)
 			W.Stop();
 			return;
 		}
@@ -228,6 +230,7 @@ namespace VCSwimSpeedTest
 		}
 		Test.TestEqual(*Say(FString::Printf(TEXT("of %d moves at the multiplier 1, those whose swim speed is not %.4f to the bit"), Moves, SwimAtOne)), MovesNotBitEqual, 0);
 		Character->Destroy();
+		W.World->EndPlay(EEndPlayReason::Quit); // the world began play (NotifyBeginPlay)
 		W.Stop();
 	}
 }
