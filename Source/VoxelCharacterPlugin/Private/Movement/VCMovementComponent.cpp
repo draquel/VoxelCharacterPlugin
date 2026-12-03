@@ -43,6 +43,17 @@ namespace
 		TEXT("correction lines (p.NetShowCorrections 1, the same time stamp)."),
 		ECVF_Default);
 
+	TAutoConsoleVariable<int32> CVarSplitLongFrames(
+		TEXT("vc.Net.SplitLongFrames"),
+		1,
+		TEXT("How a networked client sends its own pawn's move for a frame longer than MaxMoveDeltaTime (0.125 s) (G337).\n")
+		TEXT("1 (default): as several equal moves no longer than it, so the client covers the whole frame; a server that\n")
+		TEXT("heard nothing for MAXCLIENTUPDATEINTERVAL (0.25 s) moves the pawn on by the whole silence itself, and before\n")
+		TEXT("this a frame over about 0.25 s ended with a correction of the frame less 0.125 s of the walk (a meter after\n")
+		TEXT("a frame of 0.3 s at a run). Every move is one the server accepts as before. 0: the engine's one move, clamped\n")
+		TEXT("to 0.125 s while its time stamp advances by the whole frame. Read by the client only; for A/B runs."),
+		ECVF_Default);
+
 	TAutoConsoleVariable<int32> CVarSwimSettingsOnEntry(
 		TEXT("vc.Move.SwimSettingsOnEntry"),
 		1,
@@ -607,6 +618,63 @@ void UVCMovementComponent::PerformMovement(float DeltaTime)
 	// in a fall with limited air control, which counted the same time more than once.
 	WindAirborneSeconds = IsFalling() ? WindAirborneSeconds + FMath::Max(DeltaTime, 0.f) : 0.f;
 	Super::PerformMovement(DeltaTime);
+}
+
+int32 UVCMovementComponent::PlanClientMovePieces(float FrameSeconds, float MaxMoveSeconds, bool bSplit, TArray<float, TInlineAllocator<MaxClientMovePieces>>& OutPieces)
+{
+	OutPieces.Reset();
+	if (!bSplit || MaxMoveSeconds <= 0.f || FrameSeconds <= MaxMoveSeconds)
+	{
+		OutPieces.Add(FrameSeconds);
+		return 1;
+	}
+	// Equal pieces, each under the longest move: a piece of exactly MaxMoveSeconds could come out a rounding over it
+	// from the time stamps' difference (UpdateTimeStampAndDeltaTime) and be clamped.
+	const int32 Count = FMath::Min(FMath::CeilToInt(FrameSeconds / MaxMoveSeconds), MaxClientMovePieces);
+	const float Piece = FrameSeconds / static_cast<float>(Count);
+	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		OutPieces.Add(Piece);
+	}
+	return Count;
+}
+
+bool UVCMovementComponent::SplitsLongFrames()
+{
+	return CVarSplitLongFrames.GetValueOnGameThread() != 0;
+}
+
+void UVCMovementComponent::ControlledCharacterMove(const FVector& InputVector, float DeltaSeconds)
+{
+	// A networked client's own pawn only: the server, a listen host's own pawn and a standalone game simulate the whole
+	// frame in one PerformMovement already.
+	const bool bNetworkedClient = CharacterOwner && CharacterOwner->GetLocalRole() == ROLE_AutonomousProxy && IsNetMode(NM_Client);
+	const FNetworkPredictionData_Client_Character* ClientData = bNetworkedClient ? GetPredictionData_Client_Character() : nullptr;
+	if (!ClientData)
+	{
+		Super::ControlledCharacterMove(InputVector, DeltaSeconds);
+		return;
+	}
+	const UWorld* World = GetWorld();
+	const float MaxMove = ClientData->MaxMoveDeltaTime * (World ? CharacterOwner->GetActorTimeDilation(*World) : 1.f);
+	TArray<float, TInlineAllocator<MaxClientMovePieces>> Pieces;
+	const int32 Count = PlanClientMovePieces(DeltaSeconds, MaxMove, SplitsLongFrames(), Pieces);
+	if (Count > 1 && CVarTraceMoves.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogVoxelCharacter, Log, TEXT("[VCMove] %s: a frame of %.4f s sent as %d moves of %.4f s (G337)"),
+			*CharacterOwner->GetName(), DeltaSeconds, Count, Pieces[0]);
+	}
+	// Each piece is the engine's own move (the jump input checked for it, the acceleration from the frame's input, the
+	// move saved and sent), as the server simulates each move it receives and as a correction's replay does.
+	for (const float Piece : Pieces)
+	{
+		// A move can end the pawn (out of the world's bounds): no further piece then.
+		if (!HasValidData())
+		{
+			break;
+		}
+		Super::ControlledCharacterMove(InputVector, Piece);
+	}
 }
 
 void UVCMovementComponent::ReplicateMoveToServer(float DeltaTime, const FVector& NewAcceleration)

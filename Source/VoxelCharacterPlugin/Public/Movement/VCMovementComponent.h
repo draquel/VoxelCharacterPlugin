@@ -598,6 +598,30 @@ public:
 	 */
 	static float ResolveClientSpeedMultiplier(float ClientMultiplier, float Current, float Previous, double SecondsSinceChange, float Grace, bool& bOutRejected);
 
+	/** The most moves one client frame is sent as (G337): the world's frame is at most MaxUndilatedFrameTime (0.4 s),
+	 *  which needs 4 moves of 0.125 s; a larger time dilation is clamped as the engine clamps one move. */
+	static constexpr int32 MaxClientMovePieces = 8;
+
+	/**
+	 * Pure: the moves a networked client's frame is sent as (G337). The engine sends one move and clamps it to
+	 * MaxMoveDeltaTime (0.125 s) while the move's time stamp advances by the whole frame; a server that heard nothing
+	 * for MAXCLIENTUPDATEINTERVAL (0.25 s) has meanwhile moved the pawn on by the whole silence itself
+	 * (ForcePositionUpdate), so after a frame over about 0.25 s the server was ahead of the client by the frame less
+	 * 0.125 s of walking, and corrected it. Split, the frame is sent as equal moves no longer than MaxMoveDeltaTime: the
+	 * client covers the whole frame, as the server does, and every move is one the server accepts as today.
+	 * @param FrameSeconds the frame's movement time (the tick's DeltaTime)
+	 * @param MaxMoveSeconds the longest move the server accepts (MaxMoveDeltaTime times the time dilation)
+	 * @param bSplit whether to split (vc.Net.SplitLongFrames); false gives the engine's one move
+	 * @param OutPieces receives each move's time, in order: one move of FrameSeconds when it fits or bSplit is false
+	 *        (the engine then clamps it); else equal pieces, at most MaxClientMovePieces of them (the last ones clamped
+	 *        beyond that, as the engine's one move is)
+	 * @return the number of moves
+	 */
+	static int32 PlanClientMovePieces(float FrameSeconds, float MaxMoveSeconds, bool bSplit, TArray<float, TInlineAllocator<MaxClientMovePieces>>& OutPieces);
+
+	/** @return Whether a networked client splits a long frame into several moves (vc.Net.SplitLongFrames, G337) */
+	static bool SplitsLongFrames();
+
 	/** The speed multiplier of the move being simulated (a replayed move's own, G242). */
 	void SetMoveSpeedMultiplier(float Multiplier) { MoveSpeedMultiplier = Multiplier; }
 
@@ -1093,6 +1117,14 @@ public:
 	virtual FNetworkPredictionData_Client* GetPredictionData_Client() const override;
 
 protected:
+	/**
+	 * A locally controlled pawn's move for this frame. On a networked client a frame longer than the longest move the
+	 * server accepts is sent as several moves (PlanClientMovePieces, vc.Net.SplitLongFrames, G337), each one the
+	 * engine's own move: the jump input checked, the acceleration from the frame's input, saved and sent. A server, a
+	 * listen host's own pawn and a standalone game move as the engine does.
+	 */
+	virtual void ControlledCharacterMove(const FVector& InputVector, float DeltaSeconds) override;
+
 	/** A locally controlled client's move: the air from this machine's read, quantized, before the move is saved (G220). */
 	virtual void ReplicateMoveToServer(float DeltaTime, const FVector& NewAcceleration) override;
 

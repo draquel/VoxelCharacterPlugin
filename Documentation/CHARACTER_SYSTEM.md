@@ -633,6 +633,18 @@ re-mesh).
   into the attack's stance just past the follow-through, and the third attack's spin (`SSH_Attack_04` turns the pelvis
   356 degrees by 0.5 s; the TwoHand set's `2H_Attack_03` too) stayed on a Stop clip's square hips. Test
   `VoxelCharacter.Locomotion.RootMotionStands`.
+- **A long frame on a client** (G337, 2026-12-03). The engine's client sends a frame as one move: its time stamp
+  advances by the whole frame, its length is cut to `MaxMoveDeltaTime` (0.125 s). The server, silent for longer than
+  0.25 s (`MAXCLIENTUPDATEINTERVAL`), moves the pawn itself with the last acceleration (`ForcePositionUpdate`), and
+  when the move arrives it simulates whatever is left of the time stamp's advance. Its total is the whole frame; the
+  client's was 0.125 s. So a walker at 500 uu/s whose frame took 0.26 s was corrected about 70 uu forward, at 0.31 s
+  about 95, at 0.4 s (the world's longest frame, `MaxUndilatedFrameTime`) 120 to 150; a frame of 0.21 s or less
+  brought no forced update and no correction. Since G337 a networked client's `ControlledCharacterMove` sends a frame
+  over 0.125 s as equal moves each under it (`PlanClientMovePieces`, at most 4 for the world's 0.4 s and never more than
+  `MaxClientMovePieces`): the client covers its whole frame as the server does, and the server accepts exactly the
+  moves it accepted before, each no longer than its own time stamp's advance (`p.NetServerMaxMoveDeltaTimeScalar=1`,
+  G240, unchanged). A server, a listen host's own pawn and a standalone game move as the engine does.
+  `vc.Net.SplitLongFrames 0` restores the one move for an A/B. Test `VoxelCharacter.Movement.LongFrameMoves`.
 - **Planet gravity.** On a planet `PerformMovement` points the engine's custom gravity at the centre before every move
   (`UpdatePlanetGravity`), so the server's replay, the client's prediction and NPCs agree with no new replicated state.
   The component's own vertical code (swim controls, buoyancy, floor and landing traces, the shore climb, the embed
@@ -1777,7 +1789,7 @@ minimap's refill rule (G64): `MAP_UI_WIDGETS.md`.
 
 | Data | Authority | Replication |
 |---|---|---|
-| Movement | Server (character movement) | Built-in prediction; sprint and swim-rise as saved-move flags; planet gravity recomputed on both sides; the server simulates a move no longer than the client did (the project's `p.NetServerMaxMoveDeltaTimeScalar=1`: at the engine's 1.75 a frame over 0.125 s walked the server's pawn further and was corrected, G240); `vc.Net.TraceMoves` logs each move's inputs on both machines beside the corrections; no base a client cannot resolve (the terrain's collision) is replicated or named in a correction (G221, `vc.Net.ClearUnresolvableBase`) |
+| Movement | Server (character movement) | Built-in prediction; sprint and swim-rise as saved-move flags; planet gravity recomputed on both sides; the server simulates a move no longer than the client did (the project's `p.NetServerMaxMoveDeltaTimeScalar=1`: at the engine's 1.75 a frame over 0.125 s walked the server's pawn further and was corrected, G240); a client's frame over 0.125 s is sent as several moves each under it, so the server's forced update after 0.25 s of silence and the move behind it no longer walk the server's pawn further than the client's (G337, `vc.Net.SplitLongFrames`); `vc.Net.TraceMoves` logs each move's inputs on both machines beside the corrections; no base a client cannot resolve (the terrain's collision) is replicated or named in a correction (G221, `vc.Net.ClearUnresolvableBase`) |
 | Voxel edits, block breaks | Server (`Server_RequestVoxelModification`, `Server_BeginBlockBreak`) | Each edit's voxels to every client (G273): `UVoxelEditReplicationComponent` on the controller, a reliable client RPC per edit and the chunks a client lacks (a late join, a restart) nearest it first; the client writes the server's voxels (VoxelWorlds' `EDIT_LAYER.md`) and predicts only the cracks |
 | Inventory, equipment | Server (the gameplay plugins' components on the pawn) | Their own replication |
 | Attributes, effects, abilities | Server (ASC on the player state; an NPC's on the NPC) | GAS replication; prediction keys for activation |
@@ -1798,7 +1810,7 @@ minimap's refill rule (G64): `MAP_UI_WIDGETS.md`.
 ## Console variables
 
 `vc.*` groups: `vc.AI.*` (NPC AI), `vc.Buoyancy.Bodies` (dead bodies float), `vc.Anim.*` (the IK, pace and motion-matching switches, the trajectory tuning, the debug draw), `vc.Dig.*` (the cubic break times' scale, the highlight), `vc.Minimap.*` (the
-minimap's refill stats), `vc.Move.*` (the player's movement table: the preset, one value, the print; `vc.Move.SwimSettingsOnEntry`, G314's A/B; `vc.Move.SwimSpeedAtOnce`, how a change of the speed multiplier reaches a swimmer, G322, D206), `vc.Net.TraceMoves` (every networked move's inputs on the client and the server, beside the corrections), `vc.Net.MoveFlush` (the owner's pending moves sent before a dodge's request, D170), `vc.Net.ClearUnresolvableBase` (G221: 0 replicates the terrain's collision as the base, the engine's), `vc.UI.*` (NPC health bars). The Exec functions `GiveItem`, `SpawnWorldItem`
+minimap's refill stats), `vc.Move.*` (the player's movement table: the preset, one value, the print; `vc.Move.SwimSettingsOnEntry`, G314's A/B; `vc.Move.SwimSpeedAtOnce`, how a change of the speed multiplier reaches a swimmer, G322, D206), `vc.Net.TraceMoves` (every networked move's inputs on the client and the server, beside the corrections), `vc.Net.SplitLongFrames` (a client's frame over 0.125 s sent as several moves, G337), `vc.Net.MoveFlush` (the owner's pending moves sent before a dodge's request, D170), `vc.Net.ClearUnresolvableBase` (G221: 0 replicates the terrain's collision as the base, the engine's), `vc.UI.*` (NPC health bars). The Exec functions `GiveItem`, `SpawnWorldItem`
 and `ToggleVoxelDebug` are on the controller and the character. Every name, default and meaning:
 `Documentation/EDITOR_CONSOLE_GUIDE.md` §4 at the project root. The `vox.*` QA commands that drive this plugin's pawn
 (`vox.TP`, `vox.AutoRun`, `vox.Fly`, `vox.Mine`, `vox.Chop`, `vox.EditMode`, `vox.Shoot`, ...) live in the game module.
