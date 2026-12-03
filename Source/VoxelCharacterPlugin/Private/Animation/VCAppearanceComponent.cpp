@@ -236,6 +236,11 @@ bool UVCAppearanceComponent::ApplyAppearance(const UVCCharacterAppearance* Appea
 	RefreshSimulations();
 	UE_LOG(LogVoxelCharacter, Log, TEXT("%s wears %s: body %s%s"), *GetNameSafe(Character), Appearance ? *Appearance->GetName() : TEXT("its own body"),
 		*GetNameSafe(Mesh->GetSkeletalMeshAsset()), PartsActor ? *FString::Printf(TEXT(", parts from %s"), *PartsActor->GetClass()->GetName()) : TEXT(""));
+	// A client starts its loads ahead after its first dressing (G330)
+	if (UVCServerJoinLoads* Loads = World ? World->GetSubsystem<UVCServerJoinLoads>() : nullptr)
+	{
+		Loads->NotifyDressed();
+	}
 	return true;
 }
 

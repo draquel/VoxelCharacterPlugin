@@ -1081,7 +1081,8 @@ modules: a MetaHuman arrives as content.
   the sword's and the bow's traces start at the eyes (`GetActorEyesViewPoint`), not at a socket; montages, their
   notifies' times, root motion and the hit reactions come from the action sets, loaded as before; nothing on a server
   ever read the parts (they were never spawned there). A listen server, a client, a standalone game and PIE's clients
-  dress and load as before (PIE's dedicated server world is a dedicated server's by its net mode and loads ahead too);
+  dress as before and load ahead on their own (the next paragraph; PIE's dedicated server world is a dedicated server's
+  by its net mode and loads ahead as a server);
   a join in the server's first 23 s, before the loads ahead end, waits for them inside its frame as before.
   `vc.Server.LoadAhead 0` gives the old path. **Results** (`server_process.py`, the two sides alternated in one
   arrangement, four sessions a side, each with a late joiner, and two a side with a low-poly first player): the first
@@ -1097,6 +1098,37 @@ modules: a MetaHuman arrives as content.
   one piece; nobody is on the server then); and it holds about 900 MB more before its first player (3,003 to 3,040 MB
   private against 2,106 to 2,125), which the old path loads at that join: 10 s after it both hold 3.2 GB. Tests
   `VoxelCharacter.ServerJoinLoads.*`.
+- **What a machine that draws loads of a player, and when** (G330, 2026-12-02). A client, a listen host and a standalone
+  game dress every character they draw in its parts too, so they must load them: the player's action sets at a pawn's
+  BeginPlay, and at its dressing the appearance's body, its parts class (a MetaHuman's face, its rigs, grooms and outfit,
+  `BP_Kellan`) and its anim class. On the old path each loaded synchronously in the frame that first needed it: on
+  `VoxelDemo` (`UnrealEditor.exe -game`, uncooked) a client's first sight of a Kellan, when its own player wears another
+  body, was a frame of 4,335 to 5,215 ms (309 packages loaded in it). Now `UVCServerJoinLoads` loads them ahead where a
+  world draws too: the action sets, the appearances a player is given there (as on a server; on a client from the map's
+  default game mode) with their bodies, their parts classes, kept whole, and their anim classes, and the locomotion
+  AnimBP `vc.Anim.Locomotion` names, held until the world ends, the world's loading priority raised until they end. A
+  client starts them the tick after its first character is dressed (`NotifyDressed`, from `ApplyAppearance`), not as
+  its world begins play: its own pawn arrives 0.3 s after that, in a frame that loads the same synchronously, and loads
+  already in flight were then finished inside that frame and lengthened it (9,233 to 9,988 ms against 9,003 to 9,378 in
+  a first measurement that started them at begin play). A standalone game and a listen host start them as the world
+  begins play, inside the map's load, 4.6 s before the player's pawn is dressed there. `vc.Spawn.LoadAhead 0` gives the
+  old path. **Results** (`server_process.py` and `spawn_frames.py`, the two sides alternated in one arrangement, fresh
+  worlds, the cvar on every command line): a late Kellan's first sight on a low-poly client 196 to 304 ms with no
+  package loaded (eight sessions a side; the old path's 4,335 to 5,215 ms, 309 packages); what is left in it is the
+  face's and the body's anim instances made (a trace: `ABP_Kellan_Face_PostProcess` twice, 150 ms). The cost moved to
+  the start: on that client the loads ahead take 5.0 to 5.7 s from the tick after its own pawn, and while they run one
+  frame of 923 to 1,014 ms (no package finished in it; the old path's longest there 278 to 350 ms): the async loader
+  making Kellan's body post-process AnimBP (`m_med_nrw_animbp`, 684 ms in the trace) and his face's (301 ms) each in
+  one piece, as on a server (G321); the old path paid it inside the first sight. When the client's own player wears
+  Kellan its pawn's frame has loaded nearly all of it: the loads ahead take 0.8 to 1.4 s and the longest other frame is
+  320 to 342 ms against 301 to 346 (one session of four had an 891 ms frame of the terrain's components as they end).
+  What the loads ahead cannot reach is a process's own first spawn (G330, D207): a joining client's own pawn's frame is
+  9,304 to 9,724 ms (1,150 packages) against 9,003 to 9,804 on the old path, its wait from the map to its pawn 5.1 to
+  5.4 s against 5.0 to 5.5; a standalone game's and a listen host's map load 8.6 to 9.1 s and 8.6 to 9.2 s either way,
+  the pawn dressed inside it. A client's private bytes 10 s after its pawn: 7.1 to 8.0 GB on both sides; the memory is
+  what the first Kellan in sight loads anyway, held from the start. The server's joins as before (111 to 180 ms, nothing
+  loaded). Tests `VoxelCharacter.ServerJoinLoads.GatherSpawnAssets`, `.DrawnSpawnLoadsNothing`, `.DrawnOffIsDev`,
+  `.ClientLoadsAfterDressing`.
 - **Outfit physics** falls along the movement's gravity: each tick while there are any, the component points the
   gravity of every rigid-body node in the worn meshes' anim and post-process instances, and of their cloth, along the
   movement's. The engine's take world Z, so at a planet's equator the hoodie's drawstrings stood out sideways; now they
