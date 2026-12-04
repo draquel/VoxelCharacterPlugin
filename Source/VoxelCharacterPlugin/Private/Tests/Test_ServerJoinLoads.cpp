@@ -2,7 +2,10 @@
 
 #include "Misc/AutomationTest.h"
 
-#if WITH_DEV_AUTOMATION_TESTS
+// Editor builds only: the tests count a load's packages with FCoreUObjectDelegates::OnEndLoadPackage, which the engine
+// declares only WITH_EDITOR (an editor binary's loader, the one these tests describe); a Development game has the
+// automation tests and not the delegate, and failed to compile here (the first cooked build, 2026-12-04).
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "Animation/VCActionAnimSet.h"
 #include "Animation/VCAppearanceComponent.h"
@@ -541,4 +544,4 @@ bool FVCServerJoinLoads_ClientLoadsAfterDressing::RunTest(const FString& Paramet
 	return true;
 }
 
-#endif // WITH_DEV_AUTOMATION_TESTS
+#endif // WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
