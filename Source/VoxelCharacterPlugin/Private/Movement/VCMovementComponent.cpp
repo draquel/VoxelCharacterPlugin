@@ -32,6 +32,13 @@
 #endif
 #include "GameFramework/CharacterMovementReplication.h"
 
+/** Whether the G338 change is on: vc.Spawn.PlaceAfterPossession, registered with the character (VCCharacterBase_Spawn.cpp). */
+static bool PlacesAfterPossession()
+{
+	static IConsoleVariable* const Var = IConsoleManager::Get().FindConsoleVariable(TEXT("vc.Spawn.PlaceAfterPossession"));
+	return Var == nullptr || Var->GetInt() != 0;
+}
+
 namespace
 {
 	TAutoConsoleVariable<int32> CVarTraceMoves(
@@ -1483,6 +1490,16 @@ void UVCMovementComponent::UpdateVoxelTerrainContext()
 void UVCMovementComponent::FindFloor(const FVector& CapsuleLocation, FFindFloorResult& OutFloorResult, bool bCanUseCachedLocation, const FHitResult* DownwardSweepResult) const
 {
 	Super::FindFloor(CapsuleLocation, OutFloorResult, bCanUseCachedLocation, DownwardSweepResult);
+
+	// No collision, no floor (the engine's own rule, above): the grace below made a floor up for a pawn whose collision is
+	// off, the terrain wait's, when it stood over ground in its first second. The walking mode that ACharacter::Restart
+	// sets at a possession then lifted the server's held copy of a late player 2.15 uu (the floor adjust from a made-up
+	// floor distance of 0), and the client's first move was corrected by that (G338; vc.Spawn.PlaceAfterPossession 0
+	// keeps the old path).
+	if (!UpdatedComponent || (!UpdatedComponent->IsQueryCollisionEnabled() && PlacesAfterPossession()))
+	{
+		return;
+	}
 
 	// The voxel collision trimesh used to be wound backwards, so top surfaces reported downward normals
 	// and this override flipped them back. The collision manager now winds triangles the way Chaos
