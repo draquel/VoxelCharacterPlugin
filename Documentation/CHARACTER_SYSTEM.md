@@ -1515,8 +1515,8 @@ falling through ground that machine has not cooked:
   began. Other players see the late pawn as before: their own copy's wait places it where the server will, at once.
   While the server holds its copy, as it holds the first player's, that copy has no collision and the other clients'
   copies stand solid, so a player who walks into the newcomer in those 15 to 17 s is corrected (7 to 9 corrections of
-  up to 42 uu where a walk crossed it), and a swing at it misses on the server: D210 (open; the hold as G205 made it
-  is built). cvar `vc.Spawn.PlaceAfterPossession` (0 the old path); tests
+  up to 42 uu where a walk crossed it), and a swing at it misses on the server: D210 (decided on 2026-12-03 with (a):
+  the hold as G205 made it stays as built). cvar `vc.Spawn.PlaceAfterPossession` (0 the old path); tests
   `VoxelCharacter.Terrain.PlaceAfterPossession`, `VoxelCharacter.Terrain.RestartKeepsHeldPlace`,
   `VoxelCharacter.Terrain.ReportAfterBeginPlay`.
 
