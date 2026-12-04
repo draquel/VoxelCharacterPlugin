@@ -1006,8 +1006,8 @@ L4: D44 is reversed, and motion matching stays selectable for comparison.
   third of its worker on the low-poly body. **What is left** (the plan's §5): the packs the project does not own
   (Unarmed's own starts, stops, turns and crouch; a staff), the bow's holds `A` and `C` as states, pivot clips (the 180
   reversals slide most), distance matching, and hold `B`'s raised bow about 17 degrees right of the view with the head
-  short of it (the base pose). The NPCs, the dedicated server and the tests play `ABP_VoxelCharacter`; whether they
-  move to this graph is the open decision D93 (`Documentation/FINDINGS.md`).
+  short of it (the base pose). The NPCs, the dedicated server and the tests play `ABP_VoxelCharacter`, and stay
+  on it until an NPC carries a set the packs animate (D93, decided 2026-12-04 with (a); `Documentation/FINDINGS.md`).
 - **The content.** `Scripts/setup_character_layers.py` builds the interface, the layers, the montages (from the
   template mannequin's, Sword & Shield's, Bow and Arrow's, GASP's and VanillaLoop's sequences, a hit notify at the
   strike; the bow's draw a raise, a pull and a held loop in sections, `UVCAnimAuthoringLibrary::AppendMontageSegment`;
