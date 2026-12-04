@@ -1495,6 +1495,30 @@ falling through ground that machine has not cooked:
   On `VoxelDemo` the server's own wait takes 2 to 4 s, and the clients report 4 to 8 s in with a dedicated server and
   two clients. `Scripts/qa/net_spawn.py` runs networked first spawns and fails a start on any pawn that moves while its
   wait holds it.
+- **A pawn whose ground is ready before possession waits for its controller (G338).** The game mode spawns a player's
+  pawn (its `BeginPlay` begins the wait inside the spawn) and possesses it after. Where the server already has the
+  ground (a player who joins a session in play, a respawn) the wait found all its chunks ready and placed the pawn at
+  once, before any controller held it, so the rule above never saw a remote player: the server's copy walked from the
+  join while the client still held its own, and the client's first move was corrected (99.5 uu in height on
+  `VoxelDemo`), then its own placement, made from the server's placed spot, once or twice more (about 14 uu: the
+  placement sweep's impact point lies off its axis on a slope). `PlaceOnTerrainAndResume` now puts the placement off
+  while the pawn has no controller (`ShouldAwaitController`); `PossessedBy` makes it (`PlaceAfterAwaitingController`),
+  and with it the hold above, or the pawn's next tick with no controller (an AI's pawn spawned by hand). Both machines
+  then place the pawn from the same held spot, and the late player's client released its copy where the server did,
+  (250, -13.2, -266.15) in 8 of 8 sessions (`Scripts/qa/server_process.py --late-client=20`). A pawn with its
+  collision off also has no floor: the movement component's floor grace (gaps in the trimesh) made one up at a
+  distance of 0 in a pawn's first second when its trace found ground, and the walking mode `ACharacter::Restart` sets
+  at the server's possession lifted the held copy 2.15 uu off the client's (`UVCMovementComponent::FindFloor`). And
+  the client reports its wait done only once the pawn's play has begun (`CanReportTerrainReady`): a client can take
+  its pawn (`Restart`) before its world begins play, and so before `BeginPlay` begins the wait; `Restart` saw no wait
+  and reported at once, and a listen host released its held copy 0.3 s after the join, 7 s before the client's wait
+  began. Other players see the late pawn as before: their own copy's wait places it where the server will, at once.
+  While the server holds its copy, as it holds the first player's, that copy has no collision and the other clients'
+  copies stand solid, so a player who walks into the newcomer in those 15 to 17 s is corrected (7 to 9 corrections of
+  up to 42 uu where a walk crossed it), and a swing at it misses on the server: D210 (open; the hold as G205 made it
+  is built). cvar `vc.Spawn.PlaceAfterPossession` (0 the old path); tests
+  `VoxelCharacter.Terrain.PlaceAfterPossession`, `VoxelCharacter.Terrain.RestartKeepsHeldPlace`,
+  `VoxelCharacter.Terrain.ReportAfterBeginPlay`.
 
 **Each player spawns at a place of its own (G244).** Players who start together can share a start: a map with
 one player start, every player at a "Play from Here" start, and `VoxelDemo`, which has none (the engine falls back to the

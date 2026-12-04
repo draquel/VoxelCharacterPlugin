@@ -6,6 +6,8 @@
 
 #include "AIController.h"
 #include "Camera/VCUnderwaterPostProcess.h"
+#include "Components/BoxComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/PostProcessComponent.h"
 #include "Core/VCCharacterBase.h"
 #include "Core/VCPlayerController.h"
@@ -282,6 +284,178 @@ bool FVCTerrain_WaitHoldsThroughRestart::RunTest(const FString& Parameters)
 	// The world began play here: end it before the helper destroys the world (the manager's EndPlay shuts it down, and
 	// the helper's Stop finds it shut down).
 	Plane.World->EndPlay(EEndPlayReason::Quit);
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// G338: the restart keeps a held pawn where the wait holds it. ACharacter::Restart's default movement mode enters walking,
+// whose entry finds the floor and moves the pawn to its height band (AdjustFloorHeight). The engine finds no floor for a
+// pawn with its collision off, but the movement component's floor grace (for gaps in the trimesh) made one up at a
+// distance of 0 in the pawn's first second when its trace found ground: with the collision off the actor's half height
+// reads 0, so the trace ran 30 uu down from the pawn's centre, which the wait puts on the generated surface. The server's
+// copy of a late player's pawn, held for its client since G338 and possessed in the frame it spawned, rose 2.15 uu
+// (-370.85 to -368.70 on the demo) off the spot the client holds its own copy at, and the client's first move was
+// corrected by that. The ground here is a box whose top is 10 uu under the held pawn's centre. With
+// vc.Spawn.PlaceAfterPossession 0 (read, not set) the restart lifts it, as before.
+// ---------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCTerrain_RestartKeepsHeldPlace, "VoxelCharacter.Terrain.RestartKeepsHeldPlace", VC_TERRAIN_FLAGS)
+bool FVCTerrain_RestartKeepsHeldPlace::RunTest(const FString& Parameters)
+{
+	VoxelTesting::FTestChunkWorld Plane;
+	Plane.Create(TEXT("VCRestartHeldPlane"), /*bInitializeActorsForPlay=*/true);
+	if (AWorldSettings* WorldSettings = Plane.World->GetWorldSettings())
+	{
+		WorldSettings->NotifyBeginPlay();
+	}
+	Plane.ConfigureSmallPlane();
+	Plane.Config->bGenerateCollision = true;
+	Plane.StartManager();
+	if (!TestNotNull(TEXT("The collision manager"), Plane.Manager->GetCollisionManager()))
+	{
+		return false;
+	}
+
+	// Nothing is ticked: no chunk has collision, so the wait holds the pawn (at the generated surface).
+	AVCCharacterBase* Character = Plane.World->SpawnActor<AVCCharacterBase>(AVCCharacterBase::StaticClass(), FTransform(FVector(100.0, 100.0, 2000.0)));
+	if (!TestNotNull(TEXT("The character"), Character))
+	{
+		return false;
+	}
+	TestTrue(TEXT("BeginPlay: the wait holds the pawn"), Character->bIsWaitingForTerrain);
+	const FVector Held = Character->GetActorLocation();
+
+	// The ground this machine has: a box whose top is 10 uu under the held pawn's centre (in the grace trace's 30 uu, as the
+	// server's cooked ground was under its held copy on the demo).
+	AActor* Slab = Plane.World->SpawnActor<AActor>();
+	UBoxComponent* Box = NewObject<UBoxComponent>(Slab);
+	Box->SetBoxExtent(FVector(500.0, 500.0, 50.0));
+	Box->SetCollisionProfileName(TEXT("BlockAll"));
+	Slab->SetRootComponent(Box);
+	Box->RegisterComponent();
+	Box->SetWorldLocation(Held - FVector(0.0, 0.0, 10.0 + 50.0));
+
+	static_cast<APawn*>(Character)->Restart();
+	UCharacterMovementComponent* Move = Character->GetCharacterMovement();
+	TestTrue(TEXT("Restart: the wait still holds the pawn"), Character->bIsWaitingForTerrain);
+	TestEqual(TEXT("Restart: still no movement mode"), static_cast<int32>(Move->MovementMode.GetValue()), static_cast<int32>(MOVE_None));
+	const FVector After = Character->GetActorLocation();
+	TestTrue(FString::Printf(TEXT("Restart: the pawn stays where the wait holds it (moved %.2f uu: %s to %s)"),
+		FVector::Dist(Held, After), *Held.ToCompactString(), *After.ToCompactString()), FVector::Dist(Held, After) < 0.01);
+
+	Plane.World->DestroyActor(Character);
+	Plane.World->DestroyActor(Slab);
+	Plane.World->EndPlay(EEndPlayReason::Quit);
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// G338: the game mode spawns a player's pawn (its BeginPlay begins the terrain wait inside the spawn) and possesses it
+// after. Where the server has the ground already (a player who joins late, a respawn) the wait placed the pawn at once,
+// before any controller held it, so the hold for a remote player's own client (IsWaitingForOwningClientTerrain, G205)
+// never applied: the server's copy walked while the client still held its own, and the client was corrected. The
+// placement now waits for the possession (vc.Spawn.PlaceAfterPossession, read here and not set: with it at 0 the test
+// fails, the old path). A world with no voxel world places at once from the wait's start, as one whose chunks all have
+// collision does: the case of a late join. The hold for a remote player itself needs a remote player controller, which a
+// standalone test world has none of; net_spawn.py and server_process.py --late-client cover it.
+// ---------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCTerrain_PlaceAfterPossession, "VoxelCharacter.Terrain.PlaceAfterPossession", VC_TERRAIN_FLAGS)
+bool FVCTerrain_PlaceAfterPossession::RunTest(const FString& Parameters)
+{
+	// No voxel world: the wait places at once (one line each), and the placement trace finds no ground (one each).
+	AddExpectedMessage(TEXT("No VoxelChunkManager found"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2, false);
+	AddExpectedMessage(TEXT("Trace MISSED"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 2, false);
+
+	VCTesting::FPlayWorld W(TEXT("VCPlaceAfterPossessionWorld"), /*bDestroyActorsFirst=*/true);
+	const FTransform Stand(FVector(100.0, 100.0, 500.0));
+	auto Spawn = [&W, &Stand]()
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		return W.World->SpawnActor<AVCCharacterBase>(AVCCharacterBase::StaticClass(), Stand, Params);
+	};
+
+	// A pawn a controller takes after its spawn, as the game mode's.
+	AVCCharacterBase* Possessed = Spawn();
+	if (!TestNotNull(TEXT("The character"), Possessed))
+	{
+		return false;
+	}
+	UCharacterMovementComponent* Move = Possessed->GetCharacterMovement();
+	TestTrue(TEXT("Spawned with no controller and its ground ready: the wait still holds it (the placement waits for the possession)"),
+		Possessed->bIsWaitingForTerrain);
+	TestEqual(TEXT("Spawned: no movement mode"), static_cast<int32>(Move->MovementMode.GetValue()), static_cast<int32>(MOVE_None));
+	TestFalse(TEXT("Spawned: its collision is off"), Possessed->GetActorEnableCollision());
+
+	AAIController* Controller = W.World->SpawnActor<AAIController>();
+	if (!TestNotNull(TEXT("The controller"), Controller))
+	{
+		return false;
+	}
+	Controller->Possess(Possessed);
+	TestTrue(TEXT("Possessed by the controller"), Possessed->GetController() == Controller);
+	TestFalse(TEXT("Possessed by a local controller: placed (no other machine to wait for)"), Possessed->bIsWaitingForTerrain);
+	TestNotEqual(TEXT("Possessed: it moves again"), static_cast<int32>(Move->MovementMode.GetValue()), static_cast<int32>(MOVE_None));
+	TestTrue(TEXT("Possessed: its collision is back"), Possessed->GetActorEnableCollision());
+
+	// A pawn no controller takes: placed on its next tick, not held.
+	AVCCharacterBase* Alone = Spawn();
+	if (!TestNotNull(TEXT("The second character"), Alone))
+	{
+		return false;
+	}
+	TestTrue(TEXT("Spawned with no controller: held until its tick"), Alone->bIsWaitingForTerrain);
+	static_cast<AActor*>(Alone)->Tick(0.05f); // public on AActor
+	TestFalse(TEXT("No controller came: placed on its tick"), Alone->bIsWaitingForTerrain);
+	TestNotEqual(TEXT("Placed: it moves again"), static_cast<int32>(Alone->GetCharacterMovement()->MovementMode.GetValue()),
+		static_cast<int32>(MOVE_None));
+	W.World->EndPlay(EEndPlayReason::Quit); // the world began play (NotifyBeginPlay)
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// G338: a client reports its own pawn's terrain wait done only once that wait could have run. A client can take its pawn
+// (ClientRestart, Restart) before its world begins play, so before the pawn's BeginPlay begins the wait: Restart saw no
+// wait holding the pawn and reported at once, and the server released its held copy 0.3 s after a late player's join on
+// a listen host (one session of two), the client's wait beginning 7 s later. With vc.Spawn.PlaceAfterPossession 0 (read,
+// not set) the pawn whose play has not begun reports, as before.
+// ---------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCTerrain_ReportAfterBeginPlay, "VoxelCharacter.Terrain.ReportAfterBeginPlay", VC_TERRAIN_FLAGS)
+bool FVCTerrain_ReportAfterBeginPlay::RunTest(const FString& Parameters)
+{
+	// No voxel world: the begun pawn's wait places it at once (one line), and the placement trace finds no ground (one).
+	AddExpectedMessage(TEXT("No VoxelChunkManager found"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1, false);
+	AddExpectedMessage(TEXT("Trace MISSED"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1, false);
+
+	VCTesting::FPlayWorld W(TEXT("VCReportAfterBeginPlayWorld"), /*bDestroyActorsFirst=*/true);
+	const FTransform Stand(FVector(100.0, 100.0, 500.0));
+
+	// The client's own pawn, taken before its play began: spawned and not finished, so no BeginPlay yet.
+	AVCCharacterBase* Early = W.World->SpawnActorDeferred<AVCCharacterBase>(AVCCharacterBase::StaticClass(), Stand, nullptr, nullptr,
+		ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	if (!TestNotNull(TEXT("The early character"), Early))
+	{
+		return false;
+	}
+	Early->SetRole(ROLE_AutonomousProxy);
+	TestFalse(TEXT("Its play not begun"), Early->HasActorBegunPlay());
+	TestFalse(TEXT("A pawn whose play has not begun has not waited: no report"), Early->CanReportTerrainReady());
+
+	// The client's own pawn once its wait placed it: it reports (the report Restart sends for a pawn placed before it
+	// became the client's own).
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AVCCharacterBase* Placed = W.World->SpawnActor<AVCCharacterBase>(AVCCharacterBase::StaticClass(), Stand, Params);
+	if (!TestNotNull(TEXT("The placed character"), Placed))
+	{
+		return false;
+	}
+	static_cast<AActor*>(Placed)->Tick(0.05f); // no controller comes: placed on its tick (G338)
+	TestFalse(TEXT("Placed: no wait holds it"), Placed->bIsWaitingForTerrain);
+	Placed->SetRole(ROLE_AutonomousProxy);
+	TestTrue(TEXT("A placed pawn of the client's own reports"), Placed->CanReportTerrainReady());
+
+	W.World->DestroyActor(Early);
+	W.World->EndPlay(EEndPlayReason::Quit); // the world began play (NotifyBeginPlay)
 	return true;
 }
 

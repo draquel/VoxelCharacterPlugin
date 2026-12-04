@@ -445,6 +445,11 @@ void AVCCharacterBase::BeginPlay()
 		FreezeForTerrainWait();
 		InitiateChunkBasedWait();
 	}
+	else
+	{
+		// No wait: a client's own pawn it took before its play began reports now (G338; CanReportTerrainReady).
+		ReportTerrainReadyToServer();
+	}
 }
 
 void AVCCharacterBase::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -598,6 +603,13 @@ void AVCCharacterBase::Tick(float DeltaSeconds)
 	if (bIsWaitingForTerrain)
 	{
 		TerrainWaitElapsed += DeltaSeconds;
+
+		// A placement put off for a controller that never came (a pawn spawned with none, G338): placed now.
+		if (bPlacementAwaitsController)
+		{
+			PlaceAfterAwaitingController();
+			return;
+		}
 
 		// Periodic poll every 2s: re-check HasCollision and re-request dropped chunks
 		if (PendingTerrainChunks.Num() > 0 && FMath::Fmod(TerrainWaitElapsed, 2.0f) < DeltaSeconds)
@@ -776,6 +788,10 @@ void AVCCharacterBase::PossessedBy(AController* NewController)
 			ApplyPlayerAppearance();
 		}
 	}
+
+	// A wait that found its ground before this possession placed nothing yet (G338): a remote player's pawn is now held
+	// for its client's own wait, any other placed.
+	PlaceAfterAwaitingController();
 }
 
 void AVCCharacterBase::NotifyControllerChanged()
