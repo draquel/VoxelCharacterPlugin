@@ -1,14 +1,16 @@
 # Character System
 
-> State as of 2026-11-02 (code review CR5); Water as of 2026-11-13 (the water plan's W1); the current as of 2026-11-15 (the hydrology plan's H6). Terms: `Documentation/GLOSSARY.md`.
+> State as of 2026-11-02 (code review CR5); what a dedicated server loads of a player as of 2026-12-01 (G321); NPCs' path searches as of 2026-11-24 (G281); the graph nodes' module as of 2026-11-27 (G284, D197, D200); Water as of 2026-11-13 (the water plan's W1); the current as of 2026-11-15 (the hydrology plan's H6). Terms: `Documentation/GLOSSARY.md`.
 
 VoxelCharacterPlugin is the player and NPC layer of the project: the character, its controller, player state and game
 mode, the movement component and camera, input, combat on GAS, NPC AI, surface gameplay (dig, place, chop, rest, craft)
 and the HUD and map widgets. It owns no item, interaction or equipment system; it uses ItemInventoryPlugin,
 InteractionPlugin and EquipmentPlugin when they are present and compiles without them (`WITH_INVENTORY_PLUGIN`,
 `WITH_INTERACTION_PLUGIN`, `WITH_EQUIPMENT_PLUGIN`, set by `VoxelCharacterPlugin.Build.cs`). It depends on
-CommonGameFramework, VoxelWorlds, GameplayAbilities and EnhancedInput. A runtime module, `VoxelCharacterPlugin`, and
-an editor module, `VoxelCharacterEditor` (scripting the animation content, Animation below); UE 5.8. The rules for changing it are in `.claude/instructions.md`; the February design record is
+CommonGameFramework, VoxelWorlds, GameplayAbilities and EnhancedInput. A runtime module, `VoxelCharacterPlugin`, a
+second runtime module, `VoxelCharacterAnimation` (motion matching), an `UncookedOnly` module, `VoxelCharacterAnimGraph`
+(the anim graph's nodes, G284), and an editor module, `VoxelCharacterEditor` (scripting the animation content, Animation
+below); UE 5.8. The rules for changing it are in `.claude/instructions.md`; the February design record is
 `CharacterController_Design.md` (frozen).
 
 ## Class map
@@ -28,9 +30,10 @@ Paths are under `Source/VoxelCharacterPlugin/Public/` (headers) and `Private/` (
 | Animation | `UVCActionMontageComponent`, `UVCActionAnimSet`, `UVCAnimNotify_ActionHit` | The action montages of both character classes: the owner's at input, everyone else's by multicast, hit reacts, deaths and get-ups from the combat events; a set's montages per action; the moment an action lands |
 | Animation | `UVCAnimNotify_ActionTravelled`, `UVCAnimMetaData_CarriesCapsule` | Where a dodge's or a roll's travel is 90 % done (the server's immunity ends there); the flag on a montage whose root motion carries the capsule with movement input too (D168) |
 | Animation | `UVCCharacterAppearance`, `UVCAppearanceComponent` | A body as data (a mesh, or a MetaHuman's Blueprint whose parts dress it) and the component that dresses both character classes in one (Appearance, below) |
+| Animation | `UVCServerJoinLoads` | On a dedicated server's world, what a player's join loads, loaded ahead as the world begins play: the action sets, the named appearances and the body read from a parts class, the class let go (Appearance, below; G321) |
 | Animation | `UVCLocomotionAnimInstance`, `UVCLocomotionClipSet` | The player's locomotion as a state machine of our own over the Essential Animation packs (`vc.Anim.Locomotion 2`, the default; the locomotion state machine plan): the anim instance that resolves the held set's clips and computes the rules, and a set's full-body clips (Animation, below) |
 | Animation | `UVCLocomotionAnimSet` | An animal's locomotion for the creature template AnimBP: its blend space by speed, the run's own speed, its idle variant (NPCs, below) |
-| Animation | `FVCAnimNode_FootBoneIK` (its graph node `UVCAnimGraphNode_FootBoneIK` in `VoxelCharacterEditor`) | Foot placement on the foot bones, for a body without the Mannequin's `ik_foot` bones (a MetaHuman's) |
+| Animation | `FVCAnimNode_FootBoneIK` (its graph node `UVCAnimGraphNode_FootBoneIK` in `VoxelCharacterAnimGraph`, G284) | Foot placement on the foot bones, for a body without the Mannequin's `ik_foot` bones (a MetaHuman's) |
 | Animation | `UVCMotionMatchingAnimInstance`, `UVCGravityTrajectoryPredictor` (`VoxelCharacterAnimation`) | The player's motion matching: the parent of the Game Animation Sample's CMC AnimBP, which fills it from our pawn and does its world-Z arithmetic in the gravity frame; the trajectory predictor that turns about local up (Animation, below) |
 | Editor | `UVCEffectsAuthoringLibrary` (`VoxelCharacterEditor`) | Niagara systems from Python, which reaches no emitter: empty a system, add copies of the engine's emitter templates, set each one's sprite material and baked module constants by name, compile (`Scripts/setup_water_material.py`) |
 | Editor | `UVCAnimAuthoringLibrary` (`VoxelCharacterEditor`) | Anim layers, interfaces, graph nodes, pins and properties, a montage's sections and slot, copies of assets with their references among them, from Python, which the engine does not expose: `Scripts/setup_character_layers.py`, `setup_character_ik.py` and `setup_character_locomotion.py` build the content with it |
@@ -101,7 +104,16 @@ attacker builds FCGFDamageContext
   hysteresis (`WetOnLevel` 0.6 / `WetOffLevel` 0.2 on the wet level; `ColdBelowC` 0 / `ColdHysteresisC` 2 on the air
   temperature) and read back from the ASC, so a respawn clears a stale pair. Wet halves the stamina's regeneration
   (`UVCMovementComponent::WetStaminaRegenMultiplier`); cold applies `UVCWeatherColdEffect`, an infinite source-defined
-  effect taking 0.15 off `MoveSpeedMultiplier`, removed by class when the cold lifts. A corpse or a downed character
+  effect taking 0.15 off `MoveSpeedMultiplier`, removed by class when the cold lifts.
+  **A move carries its speed multiplier** (G242, 2026-11-22): the server applies such an effect a trip before the
+  client's attribute changes, and a move each machine simulated with a different multiplier (a gait speed of 500 on
+  one, 425 on the other) left the two pawns apart until a correction. The move's speed comes from
+  `MoveSpeedMultiplier` on the movement component (the gait table's input): a machine that moves the pawn itself
+  takes the attribute's value at each move, a locally controlled client takes it in `ReplicateMoveToServer`, keeps it
+  in the saved move (a replay runs with it) and sends it in the move data (a bit when 1, a float when not); the server
+  takes the client's when it is its own value, or the value its own replaced within `SpeedMultiplierClientGrace` (1 s)
+  of the change, and its own otherwise (`ResolveClientSpeedMultiplier`, D-CR16). Test
+  `VoxelCharacter.Movement.ClientSpeedMultiplier`. A corpse or a downed character
   loses both. The vitals widget's weather line ("Soaked", "Cold", "Soaked and cold") follows the tags' events; a
   change logs once, and `vc.Weather.Log 1` logs the level and the temperature every half second.
 - `UVCMeleeAttackAbility` is server-only; the client requests it by tag `Ability.Attack.Melee`. Damage is the main-hand
@@ -482,7 +494,52 @@ re-mesh).
   `VoxelCharacter.Terrain.FloodedDigIsWater`.
 - **Swimming.** Entered at `SwimmingEntryDepth` (40 uu) of voxel water, left under `SwimmingExitDepth`; buoyancy, drag,
   surface damping, a shore climb and dive keys (jump rises, crouch dives; the held rise is a saved-move flag). Breath
-  drains under water. `ImmersionDepth` uses the voxel sea, not physics volumes.
+  drains under water. `ImmersionDepth` uses the voxel sea, not physics volumes. The swim's settings (`ApplySwimSettings`:
+  `MaxAcceleration` from `SwimmingMaxAcceleration`, 256; `MaxSwimSpeed`, the walk's base speed times
+  `VoxelSwimmingSpeedMultiplier` and the speed multiplier, which every swim move sets again (below); `BrakingDecelerationSwimming`;
+  `Buoyancy`) apply on every way into swimming, in `OnMovementModeChanged`: the pawn's own water check
+  (`UpdateVoxelTerrainContext`), a server's correction (the engine's `ClientAdjustPosition` applies the server's mode),
+  a simulated proxy's replicated mode; every way out restores the ground's acceleration there (G154), and the gait
+  table leaves a swimmer's values alone. Until G314 only the water check applied them: a client whose pawn the server
+  had switched first at a shore was put into swimming by the correction, swam with the walk's acceleration, 800,
+  against the server's 256, and was corrected on nearly every swim move. `vc.Move.SwimSettingsOnEntry 0` is that
+  behaviour, for A/B runs.
+- **The swim's speed and the speed multiplier (G322, D206).** Every swim move sets `MaxSwimSpeed` by one rule both
+  machines compute (`ComputeSwimSpeed`): the walk's base speed times `VoxelSwimmingSpeedMultiplier` times a multiplier,
+  multiplied in the old order, so the multiplier 1 gives the old speed to the bit. The multiplier is each move's own
+  (`MoveSpeedMultiplier`, G242), so a slow that starts or ends during a swim reaches it at once, as it reaches a walker
+  (D206 (b), the user's choice on 2026-12-01, the default since). `vc.Move.SwimSpeedAtOnce 0` is the feel of before,
+  for A/B runs: the multiplier the swim's first move had (`SwimEntrySpeedMultiplier`), kept until the pawn leaves the
+  water. The move's multiplier is the one the client sends with the
+  move and the server takes, so a swim that starts at the same move on both machines has the same entry multiplier;
+  where the two enter the water at different moves the server corrects the client, and the correction carries the
+  server's entry multiplier (the move response: a bit for none, a bit for 1, else the float), which the client takes
+  (`ClientHandleMoveResponse`) before it replays its moves (under 0 the swim goes on at it; under 1 the entry
+  multiplier is kept but unused). A simulated proxy runs no moves; under 1 it takes the attribute's change for its
+  animation. Before G322 `ApplySwimSettings` set the speed on entry only, from each
+  machine's own attribute: a slow the server set in the frame it put the pawn into the water (the client entering by
+  the server's correction, G314's way in) reached the server's swim only, and the client swam at 360 uu/s against the
+  server's 306 for the whole swim. The swim's own acceleration over its drag (about 171 uu/s) is under both caps, so
+  the cap tells in a sprint or a fall into the water, in the wind's drift (its motion is the speed over the cap) and in
+  the animation's speed fraction.
+
+  Measured in PIE with `VoxelEngine.Replication.SwimSpeed.Dedicated` and `.Listen` (a lake laid 3,200 uu from
+  `VoxelDemo`'s start, the wind at 600 uu/s, six orders of the change and the entry, 5 s swims, every move traced on
+  both machines): on `dev`, with the slow starting or ending in the server's entry, 298 of 298 and 338 of 338 swim moves
+  at different speeds on the dedicated server (209 of 209 and 217 of 217 on the listen server), by 54 uu/s, with 3
+  corrections against the baseline's 1; walking in, falling in and a slow in the middle of the swim agreed, and that
+  slow reached neither machine. With the change, under 0 twice and under 1 once, no swim move at a different speed in
+  any phase on either server; the corrections were the baseline's 1 (the teleport to the start) in every phase but two
+  under 1 on the dedicated server (the teleport corrected twice; one of 2.3 uu walking in); under 1 the slow in the
+  middle of the swim took both machines to 306. A server process and a `-game` client walking from the start into the sea (`server_process_ab.py --heading=0.1:1:0`,
+  the switch alternated over three rounds): 4, 11 and 7 corrections under 0, 11, 6 and 8 under 1, none over 10 uu, as
+  before the change. When the default became 1 (D206 (b), 2026-12-02) the same walk ran six rounds before and six after:
+  it carries the weather's cold (0.85) until about 16 s into the swim, so under 0 the swim stays at 306 uu/s to its end
+  and under 1 it goes back to 360 as the cold ends; in all 24 runs no swim move at a different speed on the two machines
+  (about 2,500 a run), and the corrections were 4 to 11 under 0 and 5 to 10 under 1 (means 7.5 and 6.8 before, 7.8 and
+  6.3 after), the swim's none over 10.3 uu. Tests `VoxelCharacter.Water.SwimSpeed.Plane` and
+  `.Planet` (headless: the switch's two values with a slow starting and ending during a swim, red on `dev` for the at
+  once side; the speed to the bit at the multiplier 1 on every move).
 - **The current.** A river reach carries a swimmer downstream at the river's own speed (the hydrology plan's H6,
   D150); a lake and the sea are still. The swim move (`PhysSwimming`) reads the current where the pawn is as the move
   starts (`GetSwimCurrentAt`: the flow of the voxel world's water sample there, a river reach's direction downstream
@@ -576,6 +633,18 @@ re-mesh).
   into the attack's stance just past the follow-through, and the third attack's spin (`SSH_Attack_04` turns the pelvis
   356 degrees by 0.5 s; the TwoHand set's `2H_Attack_03` too) stayed on a Stop clip's square hips. Test
   `VoxelCharacter.Locomotion.RootMotionStands`.
+- **A long frame on a client** (G337, 2026-12-03). The engine's client sends a frame as one move: its time stamp
+  advances by the whole frame, its length is cut to `MaxMoveDeltaTime` (0.125 s). The server, silent for longer than
+  0.25 s (`MAXCLIENTUPDATEINTERVAL`), moves the pawn itself with the last acceleration (`ForcePositionUpdate`), and
+  when the move arrives it simulates whatever is left of the time stamp's advance. Its total is the whole frame; the
+  client's was 0.125 s. So a walker at 500 uu/s whose frame took 0.26 s was corrected about 70 uu forward, at 0.31 s
+  about 95, at 0.4 s (the world's longest frame, `MaxUndilatedFrameTime`) 120 to 150; a frame of 0.21 s or less
+  brought no forced update and no correction. Since G337 a networked client's `ControlledCharacterMove` sends a frame
+  over 0.125 s as equal moves each under it (`PlanClientMovePieces`, at most 4 for the world's 0.4 s and never more than
+  `MaxClientMovePieces`): the client covers its whole frame as the server does, and the server accepts exactly the
+  moves it accepted before, each no longer than its own time stamp's advance (`p.NetServerMaxMoveDeltaTimeScalar=1`,
+  G240, unchanged). A server, a listen host's own pawn and a standalone game move as the engine does.
+  `vc.Net.SplitLongFrames 0` restores the one move for an A/B. Test `VoxelCharacter.Movement.LongFrameMoves`.
 - **Planet gravity.** On a planet `PerformMovement` points the engine's custom gravity at the centre before every move
   (`UpdatePlanetGravity`), so the server's replay, the client's prediction and NPCs agree with no new replicated state.
   The component's own vertical code (swim controls, buoyancy, floor and landing traces, the shore climb, the embed
@@ -849,6 +918,22 @@ L4: D44 is reversed, and motion matching stays selectable for comparison.
     `RootRelativeAcceleration` in the copy (`UVCAnimInstance` has one of that name).
   - Cost for one running player (the CSV profiler): 0.50 ms of animation on the game thread and 1.39 ms on the animation
     worker, against 0.22 and 0.33 ms for `ABP_VoxelCharacter`.
+  - The pack's own AnimBP comes with it (G308, measured and kept). Ten of GASP's run clips (`M_Neutral_Run_Box_*_F_*`,
+    `M_Neutral_Run_Pivot_B_F_*`) carry GASP's notify state `BP_NotifyState_EarlyTransition`, whose tick function holds
+    an unused local variable of the class `SandboxCharacter_CMC_ABP_C`, so loading the graph loads GASP's
+    `SandboxCharacter_CMC_ABP` (and, in an uncooked process, compiles it) with the load lines of the engine plugins it
+    imports and the project does not enable (`/Script/Mover`, `/Script/MovieSceneAnimMixer`). The graph reaches those
+    clips four ways: through the copied state machine chooser `CHT_VCCharacterAnimations`, GASP's two pivot databases
+    behind the copied pose search choosers, and GASP's transitions database `PSD_SM_CMC_Transitions`, which 313 of GASP's
+    clips name in their pose search branch-in notify states (the engine's AnimNotifyState_PoseSearchBranchIn); copies
+    cannot cut that last way short of copying those clips (424 MB) and every database that plays them, so the script
+    copies none of it. The notify state does nothing on this
+    graph's path: its cast to GASP's `BPI_SandboxCharacter_ABP` succeeds (the copy implements it) and it sets
+    `NotifyTransition_ToLoop` and `NotifyTransition_Re-Transition`, which only the transitions of GASP's experimental
+    state machine (the AnimGraph's `State Controller`) read, and that branch plays only when the graph's
+    LocomotionSetup variable selects it (from `DDCvar.LocomotionSetupCMC`, 0 in `DefaultEngine.ini`, or the mesh tags
+    `Force SM Setup` and `Force MM Setup`); at 0 the AnimGraph plays motion matching. `Scripts/qa/game_anim.py` counts the
+    lines and lists the pack's Blueprint classes a `-game` process holds (`--no-pack-abp` fails on them).
 - **The state machine** (the player's locomotion, `vc.Anim.Locomotion 2`, the default since 2026-11-11, D86 reversing D44;
   `LOCOMOTION_STATE_MACHINE_PLAN.md`, D86-D92, L0-L4 2026-11-10 to 11-11, frozen). `ABP_VCPlayerLocomotion`
   (`Scripts/setup_character_state_machine.py`, `UVCSettings::PlayerStateMachineAnimClass`) plays the held action set's
@@ -921,8 +1006,8 @@ L4: D44 is reversed, and motion matching stays selectable for comparison.
   third of its worker on the low-poly body. **What is left** (the plan's §5): the packs the project does not own
   (Unarmed's own starts, stops, turns and crouch; a staff), the bow's holds `A` and `C` as states, pivot clips (the 180
   reversals slide most), distance matching, and hold `B`'s raised bow about 17 degrees right of the view with the head
-  short of it (the base pose). The NPCs, the dedicated server and the tests play `ABP_VoxelCharacter`; whether they
-  move to this graph is the open decision D93 (`Documentation/FINDINGS.md`).
+  short of it (the base pose). The NPCs, the dedicated server and the tests play `ABP_VoxelCharacter`, and stay
+  on it until an NPC carries a set the packs animate (D93, decided 2026-12-04 with (a); `Documentation/FINDINGS.md`).
 - **The content.** `Scripts/setup_character_layers.py` builds the interface, the layers, the montages (from the
   template mannequin's, Sword & Shield's, Bow and Arrow's, GASP's and VanillaLoop's sequences, a hit notify at the
   strike; the bow's draw a raise, a pull and a held loop in sections, `UVCAnimAuthoringLibrary::AppendMontageSegment`;
@@ -936,6 +1021,28 @@ L4: D44 is reversed, and motion matching stays selectable for comparison.
   first second: the rest stows the item behind the back) (G147). Still
   stand-ins (D51), for want of a clip in the packs: the pickaxe holds the two-handed idle, and using by hand drinks the
   bow pack's potion.
+- **The graph nodes' module** (G284, 2026-11-26). An animation Blueprint is compiled by every process that loads it
+  uncooked, the editor and also a `-game` or `-server` process of `UnrealEditor.exe` (the QA tools' processes:
+  `gc_trace.py --game`, `server_process.py`, `first_use_trace.py`), so the graph nodes of its graphs must load there.
+  `UVCAnimGraphNode_FootBoneIK` lives in `VoxelCharacterAnimGraph`, a module of type `UncookedOnly` (as the engine's
+  animation plugins have theirs), depending on `AnimGraph`, `BlueprintGraph`, `AnimGraphRuntime` and the runtime
+  module and on no editor-only module; the authoring libraries stay in the `Editor` module `VoxelCharacterEditor`. A
+  cooked game is unchanged: it loads the compiled class, no graph, and no target that needs cooked data builds an
+  `UncookedOnly` module. The node was in `VoxelCharacterEditor` before, which only the editor loads: a `-game` process
+  compiled `ABP_VCPlayerLocomotion` with 110 anim nodes instead of 119 and `ABP_VoxelCharacter` with 47 instead of 56,
+  without the Foot Bone IK and the nodes before it, and the bodies stood in their reference pose (`vc.Anim.Probe`: 0.00 uu
+  from it at 500 uu/s, the state machine in no state); now each compiles as in the editor and the player, the humanoid
+  NPC, the MetaHuman's face and a `-game` client joined to a server process animate (`Scripts/qa/game_anim.py`). The
+  assets were saved with the old path, so they loaded through the plugin's `[CoreRedirects]` (`ClassRedirects`), and
+  their import of the old package logged one `VerifyImport` warning per process (a class redirect does not clear a
+  package import); both were re-saved on 2026-11-26 (D197), the third, `ABP_VCPlayerMotionMatching` (played by
+  `vc.Anim.Locomotion 1` only), on 2026-11-27 (D200, G306), each now importing `VoxelCharacterAnimGraph` alone, and
+  `game_anim.py` fails on that warning (`--locomotion=1` plays the third). No asset in this project's content holds the
+  old path any more (every project and pack asset searched); the redirect stays a while for the copies built before the
+  re-saves in other checkouts and branches, and can go once those are rebuilt or re-saved (a `-game` run of
+  `game_anim.py` with and without `--locomotion=1` then shows whether any asset still loads through it). The face's
+  `Face_AnimBP` misses the engine's `/Script/MovieSceneAnimMixerEditor` in the same processes (its Sequencer mixer
+  extension); measured, it costs the face nothing (the face moves as in PIE).
 
 ## Appearance
 
@@ -966,7 +1073,74 @@ modules: a MetaHuman arrives as content.
   pawn, swaps the anim class and links the held items' layers again. `SetChosenAppearance` (server) sets the player's
   choice, saved in `FVCPlayerSaveState::ChosenAppearance`; a save without one takes the rule.
 - **A dedicated server** spawns no parts and draws nothing: the body is the appearance's `BodyMesh`, else the mesh of
-  the parts class's own body component (read from the class), so the server animates the skeleton its clients do.
+  the parts class's own body component, so the server animates the skeleton its clients do (the same mesh, its physics
+  asset, so a corpse's replicated pose fits the clients' copies).
+- **What a dedicated server loads of a player, and when** (G321, 2026-12-01). A join spawns the pawn, whose BeginPlay
+  loads the player's action sets (`UVCSettings::PlayerActionAnimSets`: the montages the server times and plays for
+  their root motion), and dresses it. Every one of those loads was synchronous, inside the frame that answered the
+  join, while every player already on the server stood frozen: on `VoxelDemo`'s server process (`UnrealEditor.exe
+  -server`, uncooked) the first join's frame was 7,856 to 8,090 ms (9,973 in the machine's first session, cold),
+  3.9 s of it the five action sets (Unarmed 2.2 s) and 4.2 s `BP_Kellan`, Kellan's parts class, loaded to read its `Body` component's mesh: the face, its control
+  rigs and RigLogic, the grooms, the hoodie, none of which a server draws or reads. The collector freed the class
+  again, so a later join loaded it again (2,667 ms with the same appearance). Now `UVCServerJoinLoads`, a world
+  subsystem, loads them ahead on a dedicated server's world as it begins play, in the background: the action sets and
+  the appearances a player is given there without a choice of their own (the game mode's, the settings' for the world's
+  meshing mode, so a block world loads no MetaHuman, and their default), and for one with no `BodyMesh` its parts class,
+  whose `Body` component's mesh it keeps (the class is let go and collected). The world's loading priority is raised
+  until it ends (`bHighPriorityLoadingLocal`: 20 ms of async loading a frame instead of 5). A join then loads nothing:
+  the action sets are in memory, and `UVCAppearanceComponent::ApplyAppearance` takes the body read ahead
+  (`FindServerBody`) and asks for no parts class. What the server computes is the same: the body is the same mesh;
+  the sword's and the bow's traces start at the eyes (`GetActorEyesViewPoint`), not at a socket; montages, their
+  notifies' times, root motion and the hit reactions come from the action sets, loaded as before; nothing on a server
+  ever read the parts (they were never spawned there). A listen server, a client, a standalone game and PIE's clients
+  dress as before and load ahead on their own (the next paragraph; PIE's dedicated server world is a dedicated server's
+  by its net mode and loads ahead as a server);
+  a join in the server's first 23 s, before the loads ahead end, waits for them inside its frame as before.
+  `vc.Server.LoadAhead 0` gives the old path. **Results** (`server_process.py`, the two sides alternated in one
+  arrangement, four sessions a side, each with a late joiner, and two a side with a low-poly first player): the first
+  join's frame 7,761 to 8,708 ms on the old path (984 packages loaded in it) against 120 to 140 ms (none); a late join
+  in the same appearance 110 to 2,602 ms (110 when the collector had not yet freed the parts class) against 128 to 182;
+  a low-poly first player, then a late Kellan, 3,876 to 4,089 and 5,546 to 6,166 ms against under 100 to 108 and 125
+  to 135. What is left in a join's frame (a trace) is about 80 to 95 ms of work with nothing loaded: the body mesh set
+  and its animation initialized, the pawn's spawn, and at the first join the GAS cue library's scan; the rest of the
+  frame is the server's 30 Hz pacing. The client's wait from its map to its pawn: 12.8 to 14.7 s against 5.2 to 5.3 s,
+  the rest the client's own first loads (it draws: G330). The cost moved to the start: the loads ahead end 22.6 to
+  23.8 s after the server's first log line (its ready mark 15.8 to 16.9 s, as before); while they run its longest
+  frame is 785 to 1,036 ms against 172 to 254 (the body mesh's own post-process AnimBP, `m_med_nrw_animbp`, made in
+  one piece; nobody is on the server then); and it holds about 900 MB more before its first player (3,003 to 3,040 MB
+  private against 2,106 to 2,125), which the old path loads at that join: 10 s after it both hold 3.2 GB. Tests
+  `VoxelCharacter.ServerJoinLoads.*`.
+- **What a machine that draws loads of a player, and when** (G330, 2026-12-02). A client, a listen host and a standalone
+  game dress every character they draw in its parts too, so they must load them: the player's action sets at a pawn's
+  BeginPlay, and at its dressing the appearance's body, its parts class (a MetaHuman's face, its rigs, grooms and outfit,
+  `BP_Kellan`) and its anim class. On the old path each loaded synchronously in the frame that first needed it: on
+  `VoxelDemo` (`UnrealEditor.exe -game`, uncooked) a client's first sight of a Kellan, when its own player wears another
+  body, was a frame of 4,335 to 5,215 ms (309 packages loaded in it). Now `UVCServerJoinLoads` loads them ahead where a
+  world draws too: the action sets, the appearances a player is given there (as on a server; on a client from the map's
+  default game mode) with their bodies, their parts classes, kept whole, and their anim classes, and the locomotion
+  AnimBP `vc.Anim.Locomotion` names, held until the world ends, the world's loading priority raised until they end. A
+  client starts them the tick after its first character is dressed (`NotifyDressed`, from `ApplyAppearance`), not as
+  its world begins play: its own pawn arrives 0.3 s after that, in a frame that loads the same synchronously, and loads
+  already in flight were then finished inside that frame and lengthened it (9,233 to 9,988 ms against 9,003 to 9,378 in
+  a first measurement that started them at begin play). A standalone game and a listen host start them as the world
+  begins play, inside the map's load, 4.6 s before the player's pawn is dressed there. `vc.Spawn.LoadAhead 0` gives the
+  old path. **Results** (`server_process.py` and `spawn_frames.py`, the two sides alternated in one arrangement, fresh
+  worlds, the cvar on every command line): a late Kellan's first sight on a low-poly client 196 to 304 ms with no
+  package loaded (eight sessions a side; the old path's 4,335 to 5,215 ms, 309 packages); what is left in it is the
+  face's and the body's anim instances made (a trace: `ABP_Kellan_Face_PostProcess` twice, 150 ms). The cost moved to
+  the start: on that client the loads ahead take 5.0 to 5.7 s from the tick after its own pawn, and while they run one
+  frame of 923 to 1,014 ms (no package finished in it; the old path's longest there 278 to 350 ms): the async loader
+  making Kellan's body post-process AnimBP (`m_med_nrw_animbp`, 684 ms in the trace) and his face's (301 ms) each in
+  one piece, as on a server (G321); the old path paid it inside the first sight. When the client's own player wears
+  Kellan its pawn's frame has loaded nearly all of it: the loads ahead take 0.8 to 1.4 s and the longest other frame is
+  320 to 342 ms against 301 to 346 (one session of four had an 891 ms frame of the terrain's components as they end).
+  What the loads ahead cannot reach is a process's own first spawn (G330, D207): a joining client's own pawn's frame is
+  9,304 to 9,724 ms (1,150 packages) against 9,003 to 9,804 on the old path, its wait from the map to its pawn 5.1 to
+  5.4 s against 5.0 to 5.5; a standalone game's and a listen host's map load 8.6 to 9.1 s and 8.6 to 9.2 s either way,
+  the pawn dressed inside it. A client's private bytes 10 s after its pawn: 7.1 to 8.0 GB on both sides; the memory is
+  what the first Kellan in sight loads anyway, held from the start. The server's joins as before (111 to 180 ms, nothing
+  loaded). Tests `VoxelCharacter.ServerJoinLoads.GatherSpawnAssets`, `.DrawnSpawnLoadsNothing`, `.DrawnOffIsDev`,
+  `.ClientLoadsAfterDressing`.
 - **Outfit physics** falls along the movement's gravity: each tick while there are any, the component points the
   gravity of every rigid-body node in the worn meshes' anim and post-process instances, and of their cloth, along the
   movement's. The engine's take world Z, so at a planet's equator the hoodie's drawstrings stood out sideways; now they
@@ -995,6 +1169,32 @@ modules: a MetaHuman arrives as content.
   ms a frame; a body past LOD 0 (another player farther off) saves 0.85 ms (with the LOD forced to 1: 2.6 to 3.1 ms
   with them, 1.8 to 2.2 without). The CSV profiler, one player standing in `VoxelDemo`, with two other editors open:
   the game thread's numbers were noise, the worker's held across repeated runs.
+- **The parts' LOD** (G278, 2026-11-24). A MetaHuman's Blueprint carries a LOD sync (`ULODSyncComponent`) that forces
+  every part to one LOD, the one its face wants while the face is drawn (Kellan's: four LODs, `Body` and `Face`
+  driving, the face winning); the character's own animated mesh is not in it and takes its own LOD by its size on
+  screen. A part's LOD change rebuilds its required bones, and every node of its graphs caches its bones again on the
+  next evaluation: the face's RigLogic 4.9 ms, the body post-process's pose drivers and its control rig's construction
+  event. Kellan's face steps from LOD 0 to 1 between 2.5 and 3 m from the camera, with the third-person camera at 3 m
+  and the aim camera at 1.5 m on either side, so every draw of the bow and every camera pull-in against the terrain
+  flipped it, and the sync flipped the trousers and the shoes with it. Those two follow the body by leader pose, and
+  the engine counts a follower's LOD change as its leader's: the body's AnimBP and its post-process rebuilt too, 12 ms
+  more on the worker, and the game thread waited for both in that frame (six draws, twelve flips, in each of two runs: 30 to 42 ms
+  against 15 to 21 around them). The appearance now takes the LOD out of the face's hands (`vc.Appearance.PartsOnBodyLOD`,
+  2 by default): the leader-pose parts leave the parts actor's sync (`UVCAppearanceComponent::SetPartsOnBodyLOD`) and
+  take the body's LOD, and the sync, with the face, the hoodie and the grooms still in it, is forced each tick to the
+  body's own LOD (`PickBodySyncLOD`), so the sync's own LOD mapping keeps the grooms on the face's LOD and every part
+  changes LOD only when the body does (6, 13 and 30 m). A draw of the bow changes no LOD and rebuilds nothing
+  (six draws a mode, the modes alternated in one editor: the slowest frame at a draw's start or
+  end 20 to 31 ms, median 22, 2.8 ms over its neighbours, against 21 to 29, median 24.5, +5.7 with the face still
+  flipping, mode 1). The parts are one LOD finer from 3 to 30 m than the face-driven sync gave them, and the hair draws as
+  strands out to 6 m instead of cards from 3 m: 1.15 ms of GPU a frame for the local player at the 3 m camera, more
+  for each other MetaHuman within 6 m, and 0.1 ms of worker for the face's rig at LOD 0 (D195, the user's choice).
+  At a body step the body rebuilds in one frame and the face and hoodie in the next (the sync is forced after the
+  body has taken its LOD). Mode 1 takes out only the trousers and shoes (a face flip then costs about 5 ms, its
+  RigLogic caching its bones again), mode 0 gives the sync back as the MetaHuman ships; `vc.Appearance.TraceLOD 1`
+  logs every change of a worn mesh's LOD, drawn state, update rate and required bones, and of the sync's forced LOD,
+  with a named scope in an Insights trace (`play_trace.py --scopes=G278*`); `vc.Appearance.PartsForcedLOD` (dev)
+  forces every sync to one LOD to compare a part's cost and look at one distance.
 - `vc.Appearance [name|path|rule]` sets every player's choice on the server (an appearance the settings name, by its
   name, or a path; `rule` clears it; no argument lists them). `Scripts/setup_character_appearances.py` builds
   `DA_VCAppearance_LowPoly` and `DA_VCAppearance_Kellan` (`/Game/CharacterAnimation/Appearances`).
@@ -1177,6 +1377,15 @@ weapon whose set has a secondary branch, the branch's attack by the combo's rule
 behind a raised guard, in edit mode or while a weapon comes out. In the air it plays the set's plunge (D169).
 `PressSecondaryAttack` runs it for scripts.
 
+The gamepad's triggers drive the primary action (`Gamepad_RightTriggerAxis`) and the secondary action
+(`Gamepad_LeftTriggerAxis`) through a `Down` trigger at half travel (an actuation threshold of 0.5) on their mappings in
+`IMC_Gameplay` (G269). A mapping with no trigger counts as held at any value above zero, and a connected controller whose
+trigger rests above zero (one read 44/255) held the primary action down for the whole session: a held action never starts
+again, so no click attacked, unarmed, with a sword or with a bow. The mouse buttons' mappings have no trigger. The sticks
+(`Gamepad_Left2D` to `IA_Move`, `Gamepad_Right2D` to `IA_Look`) start with a radial dead zone from 0.25 to 1, so a stick
+resting off centre neither walks the pawn nor turns the view: Enhanced Input reads a key's raw value, and the legacy
+dead zones in `Config/DefaultInput.ini` (0.25 on each stick axis) never reach these mappings.
+
 ### The primary action
 
 Primary and secondary actions (LMB / RMB) go through one chain; new action types insert into it, they do not replace
@@ -1233,8 +1442,9 @@ prediction (`BuildCrackLines`). The server keeps one break per player, checks it
 `UVoxelEditManager::CanEditAt`), advances it by elapsed time over the material's hardness
 (`FVoxelMaterialRegistry::GetHardness`) divided by `MiningSpeed`, and digs through `DigVoxelAt` when it completes
 (`Client_BlockBreakFinished`, `OnBlockBroken`). `Server_RequestVoxelModification(Destroy)` is refused while breaks are
-timed. Smooth worlds dig at once. Voxel edits are not replicated to clients (VoxelWorlds' edit layer), so a remote
-client sees its cracks but not the dug block.
+timed. Smooth worlds dig at once. The server sends every edit's voxels to every client (G273: the controller's
+`UVoxelEditReplicationComponent`, VoxelWorlds' `EDIT_LAYER.md`, "Edits on network clients"), so a remote client sees the
+dug block one round trip after the break ends, as every other player does; it does not predict the dig.
 
 **The ghost after a dig** (G75, closed 2026-11-02). Once a dig empties a block, the trace through its cell lands on the
 block behind it, whose place cell is the dug one, so the ghost used to move into the hole at once: a pale block where
@@ -1285,6 +1495,30 @@ falling through ground that machine has not cooked:
   On `VoxelDemo` the server's own wait takes 2 to 4 s, and the clients report 4 to 8 s in with a dedicated server and
   two clients. `Scripts/qa/net_spawn.py` runs networked first spawns and fails a start on any pawn that moves while its
   wait holds it.
+- **A pawn whose ground is ready before possession waits for its controller (G338).** The game mode spawns a player's
+  pawn (its `BeginPlay` begins the wait inside the spawn) and possesses it after. Where the server already has the
+  ground (a player who joins a session in play, a respawn) the wait found all its chunks ready and placed the pawn at
+  once, before any controller held it, so the rule above never saw a remote player: the server's copy walked from the
+  join while the client still held its own, and the client's first move was corrected (99.5 uu in height on
+  `VoxelDemo`), then its own placement, made from the server's placed spot, once or twice more (about 14 uu: the
+  placement sweep's impact point lies off its axis on a slope). `PlaceOnTerrainAndResume` now puts the placement off
+  while the pawn has no controller (`ShouldAwaitController`); `PossessedBy` makes it (`PlaceAfterAwaitingController`),
+  and with it the hold above, or the pawn's next tick with no controller (an AI's pawn spawned by hand). Both machines
+  then place the pawn from the same held spot, and the late player's client released its copy where the server did,
+  (250, -13.2, -266.15) in 8 of 8 sessions (`Scripts/qa/server_process.py --late-client=20`). A pawn with its
+  collision off also has no floor: the movement component's floor grace (gaps in the trimesh) made one up at a
+  distance of 0 in a pawn's first second when its trace found ground, and the walking mode `ACharacter::Restart` sets
+  at the server's possession lifted the held copy 2.15 uu off the client's (`UVCMovementComponent::FindFloor`). And
+  the client reports its wait done only once the pawn's play has begun (`CanReportTerrainReady`): a client can take
+  its pawn (`Restart`) before its world begins play, and so before `BeginPlay` begins the wait; `Restart` saw no wait
+  and reported at once, and a listen host released its held copy 0.3 s after the join, 7 s before the client's wait
+  began. Other players see the late pawn as before: their own copy's wait places it where the server will, at once.
+  While the server holds its copy, as it holds the first player's, that copy has no collision and the other clients'
+  copies stand solid, so a player who walks into the newcomer in those 15 to 17 s is corrected (7 to 9 corrections of
+  up to 42 uu where a walk crossed it), and a swing at it misses on the server: D210 (decided on 2026-12-03 with (a):
+  the hold as G205 made it stays as built). cvar `vc.Spawn.PlaceAfterPossession` (0 the old path); tests
+  `VoxelCharacter.Terrain.PlaceAfterPossession`, `VoxelCharacter.Terrain.RestartKeepsHeldPlace`,
+  `VoxelCharacter.Terrain.ReportAfterBeginPlay`.
 
 **Each player spawns at a place of its own (G244).** Players who start together can share a start: a map with
 one player start, every player at a "Play from Here" start, and `VoxelDemo`, which has none (the engine falls back to the
@@ -1391,7 +1625,12 @@ runs `FellOutOfWorld`; `RecoverFromMissingTerrain` puts a pawn whose terrain nev
   (`AddDungeonCleared(bBossKilled)` on the authority, `OnProgressionChanged`). Layers above (VoxelWorldPOI's dungeon
   objective) push objective text to the controller; this plugin knows nothing of dungeons.
 - **Saves.** `AVCPlayerState::ExportSaveState` / `ImportSaveState(FVCPlayerSaveState)`: items, progression, rest point,
-  last transform, vitals. `GetSaveKey()` strips the Null subsystem's per-session GUID, so a PIE player keeps one key.
+  last transform, vitals, the player's map exploration (G271: a local player's from its world's map, a remote
+  player's from what its client sent, `UVCMapExplorationComponent` on the controller, which also sends a saved mask back
+  to the client, and the server map's edit overlays when they change and the client's edits are in step, G273's D193:
+  a client's map draws overlays from its loaded chunks only, so the edits far from it show through the server's). `GetSaveKey()` strips the Null subsystem's per-session GUID, so a PIE player keeps one key; in the
+  editor a PIE instance after the first adds `-PIE<n>` (`UVCLocalPlayer`'s login option, `AVCGameModeBase::InitNewPlayer`),
+  so two PIE players do not share one entry.
   The engine drops the pawn before `Logout`, so the controller calls `CaptureAvatarState()` on unpossess and
   `PawnLeavingGame`; `AVCGameModeBase` broadcasts `OnPlayerLoggingIn` (before the first pawn) and `OnPlayerLoggingOut`.
 
@@ -1408,8 +1647,8 @@ hold, keeping its distance from a lit torch it fears), no Behavior Tree and no n
 Behaviour (`EVCNPCBehavior`: Hostile or Prey) and temperament (`EVCNPCTemperament`: Aggressive or Wary) live on the
 pawn with `WanderRadius`, `PackRadius` and `Faction`; a hostile entering Chase alerts its pack. Movement follows waypoints
 from an `IVCPathProvider`: `UVCVoxelPathProvider` over `UVoxelSurfaceNavigationSubsystem` by default
-(`bUseVoxelNavigation`), a dungeon's grid provider in dungeons, straight lines without one. A stuck walker blocks the
-cells ahead for 8 s and plans again. `SetPatrolRoute` gives a loop; without one an NPC guards `SetLeashOrigin`.
+(`bUseVoxelNavigation`), a dungeon's grid provider in dungeons, straight lines without one; over the voxels a search
+may take a few frames (below, "A path search over frames"). A stuck walker blocks the cells ahead for 8 s and plans again. `SetPatrolRoute` gives a loop; without one an NPC guards `SetLeashOrigin`.
 `vc.AI.Enabled 0` freezes every NPC; `SetAIEnabled(false)` one. `SetWeatherHold(true)` (the weather plan's P5; the
 surface spawner sets it in a storm for the entries that hide in them) turns a prey's roaming and patrolling into Idle
 until it is lifted, a threat still making it flee; hostiles ignore it (`FVCNPCAIDecisionInput::bHoldsForWeather`,
@@ -1518,6 +1757,31 @@ creature (2.25 times as many alive), not the spawner's churn. The next lever is 
 movement at 3x is 19.0 → 14.4 ms/s (NPCs 34.7 → 29.0), at the price of a distant creature's position updating 10 times a
 second (5 past 80 m), so it stays 0.05.
 
+### A path search over frames (G281, 2026-11-24)
+
+An NPC's search over the voxels runs within the surface navigation's search budget a frame (`voxel.Nav.SearchBudgetMs`,
+2 ms for every search of the frame; VoxelWorlds `SURFACE_NAVIGATION.md`, "A search over frames"): `SetPathTo` begins it
+through `UVCVoxelPathProvider::StartPath`, and one that ends within the budget is taken as before, in the same frame. A
+search that goes on is the controller's `PendingPathHandle`; each tick, before its state's work, `PollPendingPath` asks
+for it, and when it lands `ApplyPathResult` takes its route exactly as the search in one frame did (the partial route's
+wait, the failure's 0.75 s, the straight line of a provider with no voxels). Meanwhile:
+
+- the NPC keeps the route it has: a chaser repathing after its target walks the route toward where the target was, as it
+  does between two searches (`ChaseRepathSeconds`); an NPC with no route (a chase's or a wander leg's start, a flight)
+  stands where it is, as it stood in the frame its search ran;
+- it begins no other search: `SetPathTo` asks for the one running, and the wander and flee states pick no new goal;
+- the route starts where the pawn stood when the search began, a few frames back (at most three frames in the
+  measurements below, a chaser's 300 uu/s about 30 uu);
+- a new target, a new state, a new patrol route, the pawn's unpossession or a stuck walker's block drop the search
+  (`ResetPath`, `UVCVoxelPathProvider::CancelPath`): its route would be for a plan the NPC no longer has.
+
+The NPCs run on the server (a dedicated or a listen server alike); the budget is the server world's. On `VoxelDemo`'s
+walk (two five-minute runs a side, the budget 0 and 2 by turns in one editor) 18 of 1,096 searches waited, 21 frames in
+all, none longer than three frames, and the longest frame of a search went from 6.17 and 3.23 ms to 2.07 and 2.04.
+`FVCNPCCost::PathSeconds` counts a search's first frame; the frames after it are the navigation subsystem's tick
+(`FVoxelSurfaceNavCounters::SearchSeconds` counts them all). Test: `VoxelCharacter.AI.PathOverFrames` (the provider's
+search at one node a frame gives `FindPath`'s route and partial flag).
+
 ## HUD and widgets
 
 `AVCPlayerController` owns every player-facing widget; the widget classes come from the gameplay plugins
@@ -1549,14 +1813,14 @@ minimap's refill rule (G64): `MAP_UI_WIDGETS.md`.
 
 | Data | Authority | Replication |
 |---|---|---|
-| Movement | Server (character movement) | Built-in prediction; sprint and swim-rise as saved-move flags; planet gravity recomputed on both sides; the server simulates a move no longer than the client did (the project's `p.NetServerMaxMoveDeltaTimeScalar=1`: at the engine's 1.75 a frame over 0.125 s walked the server's pawn further and was corrected, G240); `vc.Net.TraceMoves` logs each move's inputs on both machines beside the corrections; no base a client cannot resolve (the terrain's collision) is replicated or named in a correction (G221, `vc.Net.ClearUnresolvableBase`) |
-| Voxel edits, block breaks | Server (`Server_RequestVoxelModification`, `Server_BeginBlockBreak`) | Edits are not replicated (VoxelWorlds); the client predicts cracks only |
+| Movement | Server (character movement) | Built-in prediction; sprint and swim-rise as saved-move flags; planet gravity recomputed on both sides; the server simulates a move no longer than the client did (the project's `p.NetServerMaxMoveDeltaTimeScalar=1`: at the engine's 1.75 a frame over 0.125 s walked the server's pawn further and was corrected, G240); a client's frame over 0.125 s is sent as several moves each under it, so the server's forced update after 0.25 s of silence and the move behind it no longer walk the server's pawn further than the client's (G337, `vc.Net.SplitLongFrames`); `vc.Net.TraceMoves` logs each move's inputs on both machines beside the corrections; no base a client cannot resolve (the terrain's collision) is replicated or named in a correction (G221, `vc.Net.ClearUnresolvableBase`) |
+| Voxel edits, block breaks | Server (`Server_RequestVoxelModification`, `Server_BeginBlockBreak`) | Each edit's voxels to every client (G273): `UVoxelEditReplicationComponent` on the controller, a reliable client RPC per edit and the chunks a client lacks (a late join, a restart) nearest it first; the client writes the server's voxels (VoxelWorlds' `EDIT_LAYER.md`) and predicts only the cracks |
 | Inventory, equipment | Server (the gameplay plugins' components on the pawn) | Their own replication |
 | Attributes, effects, abilities | Server (ASC on the player state; an NPC's on the NPC) | GAS replication; prediction keys for activation |
 | Progression | Server | `Progression` on the player state |
 | View mode | The local player's machine; its rotation rule also the server's (`Server_SetFacesView`, G256) | Not replicated (G87); other machines draw third person |
 | Action set | Server (the equipment) | Derived on every machine from the replicated equipment slots |
-| Appearance | Server (`AVCPlayerState::ResolveAppearance`: the player's choice, the game mode's, the settings') | `Appearance` on the player state; every machine dresses the pawn; a dedicated server sets the body mesh only |
+| Appearance | Server (`AVCPlayerState::ResolveAppearance`: the player's choice, the game mode's, the settings') | `Appearance` on the player state; every machine dresses the pawn; a dedicated server sets the body mesh only, read ahead (G321) |
 | Action montages | The owner at input; the server for what it accepted | One unreliable multicast, skipped by the owner for its own actions (D49); the melee damage on the server at the montage's hit time; a draw let go too early stopped by a reliable multicast |
 | The bow's draw and shot | Server (`UVCRangedAttackAbility`: the draw's time, the arrow used, the spawn) | The activation and the input release over the ability system component, in order; the owner's montages at input, the others' from the server |
 | Arrows | Server (spawned there, no client prediction, D54) | A replicated actor: its flight, mesh and stuck state; hits and damage on the server |
@@ -1570,18 +1834,20 @@ minimap's refill rule (G64): `MAP_UI_WIDGETS.md`.
 ## Console variables
 
 `vc.*` groups: `vc.AI.*` (NPC AI), `vc.Buoyancy.Bodies` (dead bodies float), `vc.Anim.*` (the IK, pace and motion-matching switches, the trajectory tuning, the debug draw), `vc.Dig.*` (the cubic break times' scale, the highlight), `vc.Minimap.*` (the
-minimap's refill stats), `vc.Move.*` (the player's movement table: the preset, one value, the print), `vc.Net.TraceMoves` (every networked move's inputs on the client and the server, beside the corrections), `vc.Net.MoveFlush` (the owner's pending moves sent before a dodge's request, D170), `vc.Net.ClearUnresolvableBase` (G221: 0 replicates the terrain's collision as the base, the engine's), `vc.UI.*` (NPC health bars). The Exec functions `GiveItem`, `SpawnWorldItem`
+minimap's refill stats), `vc.Move.*` (the player's movement table: the preset, one value, the print; `vc.Move.SwimSettingsOnEntry`, G314's A/B; `vc.Move.SwimSpeedAtOnce`, how a change of the speed multiplier reaches a swimmer, G322, D206), `vc.Net.TraceMoves` (every networked move's inputs on the client and the server, beside the corrections), `vc.Net.SplitLongFrames` (a client's frame over 0.125 s sent as several moves, G337), `vc.Net.MoveFlush` (the owner's pending moves sent before a dodge's request, D170), `vc.Net.ClearUnresolvableBase` (G221: 0 replicates the terrain's collision as the base, the engine's), `vc.UI.*` (NPC health bars). The Exec functions `GiveItem`, `SpawnWorldItem`
 and `ToggleVoxelDebug` are on the controller and the character. Every name, default and meaning:
 `Documentation/EDITOR_CONSOLE_GUIDE.md` §4 at the project root. The `vox.*` QA commands that drive this plugin's pawn
 (`vox.TP`, `vox.AutoRun`, `vox.Fly`, `vox.Mine`, `vox.Chop`, `vox.EditMode`, `vox.Shoot`, ...) live in the game module.
 
 ## Tests
 
-`VoxelCharacter.*` in `Private/Tests/`: AI, Anim, Camera, Combat, Config, Cubic, Edit, EditMode, EquipmentLoop, Gather,
-Island, Map, NearClip, Plane, Planet, Progression, Respawn, Save, Spawn, Terrain, ViewMode, Water, WorldEdge; the weather's `Movement.WindPush`,
-`Movement.WetLevel` and `AI.WeatherHold`; the bodies' `Appearance.*` (P6), `Anim.CreatureLocomotion` and
+`VoxelCharacter.*` in `Private/Tests/` (and `VoxelCharacterAnimGraph`'s `Config.AnimGraphNodeModule`, G284: the module's
+type, the node's class path and its redirect, the two Blueprints holding and compiling the node): AI, Anim, Camera,
+Combat, Config, Cubic, Edit, EditMode, EquipmentLoop, Gather, Island, Map, NearClip, Plane, Planet, Progression, Respawn, Save, Spawn, Terrain, ViewMode, Water, WorldEdge; the weather's `Movement.WindPush`,
+`Movement.WetLevel` and `AI.WeatherHold`; a search over frames' `AI.PathOverFrames` (G281); the bodies' `Appearance.*` (P6), `Anim.CreatureLocomotion` and
 `NPC.BodyBudgetAndHeldItem` (P7); the gait table's `Movement.GaitTable`, `Movement.GaitTableApplied` and
-`Movement.AimTurnEase` (the character refinement plan's C4), `Appearance.AttachCorrection` (C1), `Anim.StanceWeight` (C2)
+`Movement.AimTurnEase` (the character refinement plan's C4), a dedicated server's join loads' `ServerJoinLoads.GatherJoinAssets`,
+`.OnlyWhereNothingDraws` and `.DressesWithoutLoading` (G321), the swim's entry's `Movement.SwimSettingsOnAnyEntry` (G314), the swim's speed's `Water.SwimSpeed.Plane` and `.Planet` (G322), `Appearance.AttachCorrection` (C1), `Anim.StanceWeight` (C2)
 and `Combat.AimCameraLocation` (C3); the bow's `Combat.LaunchAlongAimRay` and `Combat.Arrow.WindRule` (D83), the swing at the air's `Combat.Melee.HoldsMeleeWeapon` (G174), the guard's `Combat.Block.Rules` and
 `Combat.Block.GuardTakesFrontHits` (D94), `Combat.Block.WaitsForAttackRecovery` (D172), `Movement.FacesViewOnServer` (G256), `Anim.AimRaise` (D76) and `Anim.StanceFade` (D85); the attack flow's
 `Anim.RecoveryTime`, `Anim.AttackPressRule`, `Anim.AttackCombo` and `Combat.Melee.AcceptAttack` (D102-D107, G179); the sword moves'

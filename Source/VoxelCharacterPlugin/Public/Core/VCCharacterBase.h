@@ -764,6 +764,16 @@ public:
 	bool bIsWaitingForTerrain = false;
 
 	/**
+	 * Owning client: whether this pawn may report its terrain wait done to the server (Server_ReportTerrainReady, G205):
+	 * the client's own pawn, not reported yet, no wait holding it, and (G338, vc.Spawn.PlaceAfterPossession) its play
+	 * begun. A pawn the client takes before its world begins play (its BeginPlay, and so its wait, comes later) had
+	 * not waited at all, and reported at once from Restart: the server released its held copy while the client's wait
+	 * had not begun.
+	 * @return True when ReportTerrainReadyToServer sends the report
+	 */
+	bool CanReportTerrainReady() const;
+
+	/**
 	 * Resume at the current location once collision is there instead of snapping to the terrain
 	 * surface from above (a saved position may be inside a dungeon, under the surface). Waits for a
 	 * floor within FloorProbeDistance below the feet (tile floors stream in with their POI) up to
@@ -1227,6 +1237,28 @@ protected:
 
 	/** Server: the wait for the owning client's terrain was logged (once a wait). */
 	bool bLoggedOwningClientWait = false;
+
+	/**
+	 * Server: this wait found its ground before the pawn had a controller, and put its placement off until one takes it
+	 * (G338). The game mode spawns a player's pawn, whose BeginPlay begins the wait inside the spawn, and possesses it
+	 * after; where the server has the ground already (a player who joins late, a respawn) the placement came first, so
+	 * the hold for a remote player's own client (IsWaitingForOwningClientTerrain) never saw the controller. PossessedBy
+	 * makes the placement then; a pawn no controller takes is placed on its next tick.
+	 */
+	bool bPlacementAwaitsController = false;
+
+	/** Server: this wait has put its placement off for a controller once (the next placement goes ahead). */
+	bool bAwaitedController = false;
+
+	/**
+	 * Server: whether the placement waits for the pawn's controller (G338, vc.Spawn.PlaceAfterPossession): the server's
+	 * copy with no controller yet, once a wait, before the wait's timeout.
+	 * @return True when PlaceOnTerrainAndResume should put the placement off until a controller takes the pawn
+	 */
+	bool ShouldAwaitController() const;
+
+	/** Server: make the placement put off for a controller (PossessedBy, or the next tick with none). */
+	void PlaceAfterAwaitingController();
 
 	/**
 	 * Server: whether this wait still holds the pawn for its owning client's terrain: a remote player's pawn whose

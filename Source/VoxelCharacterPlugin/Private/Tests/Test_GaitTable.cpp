@@ -284,6 +284,85 @@ bool FVCGaitTableAppliedTest::RunTest(const FString& Parameters)
 }
 
 // ---------------------------------------------------------------------------
+// G314: the swim's settings on every way into swimming, not only where the pawn's own water check switches the mode. A
+// client put into swimming by a server's correction (ClientAdjustPosition applies the server's mode with
+// ApplyNetworkMovementMode, as a simulated proxy's replicated mode does) kept the walk's acceleration against the
+// server's swim acceleration, and the server corrected nearly every swim move. Out of the water by any way, the ground's
+// acceleration is back (G154) and the gait table's row applies again.
+// ---------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCSwimSettingsOnAnyEntryTest, "VoxelCharacter.Movement.SwimSettingsOnAnyEntry", VC_GAIT_TEST_FLAGS)
+
+bool FVCSwimSettingsOnAnyEntryTest::RunTest(const FString& Parameters)
+{
+	VCTesting::FPlayWorld W(TEXT("VCSwimEntryWorld"), /*bDestroyActorsFirst=*/true);
+	AVCCharacterBase* Player = VCGaitTests::SpawnPlayer(W.World, FRotator::ZeroRotator);
+	UVCMovementComponent* Move = Player ? Cast<UVCMovementComponent>(Player->GetCharacterMovement()) : nullptr;
+	if (!TestNotNull(TEXT("The player has the voxel movement"), Move))
+	{
+		return false;
+	}
+	// The walk's base speed as BeginPlay took it: the swim's speed is that times VoxelSwimmingSpeedMultiplier (GAS at 1).
+	const float SwimSpeed = Move->MaxWalkSpeed * Move->VoxelSwimmingSpeedMultiplier;
+	// Swim values no engine default or constructor value matches, so only an application of them passes.
+	Move->SwimmingMaxAcceleration = 256.f;
+	Move->SwimmingBrakingDeceleration = 777.f;
+	Move->SwimmingBuoyancy = 0.5f;
+	Move->GaitTable = FVCMovementTable::Preset(EVCMovePreset::GASP);
+
+	auto Walk = [this, Move](const TCHAR* Where)
+	{
+		Move->SetMovementMode(MOVE_Walking);
+		Move->Velocity = FVector::ZeroVector;
+		Move->ApplyGaitTable();
+		TestEqual(FString::Printf(TEXT("%s: walking, the gait row's acceleration"), Where), Move->MaxAcceleration, 800.f);
+		// Stale swim values, so an entry that does not apply the swim's own is seen.
+		Move->MaxSwimSpeed = 1.f;
+		Move->BrakingDecelerationSwimming = 1.f;
+		Move->Buoyancy = 1.f;
+	};
+	auto ExpectSwim = [this, Move, SwimSpeed](const TCHAR* How)
+	{
+		TestTrue(FString::Printf(TEXT("%s: swimming"), How), Move->IsSwimming());
+		TestEqual(FString::Printf(TEXT("%s: the swim's acceleration"), How), Move->MaxAcceleration, 256.f);
+		TestEqual(FString::Printf(TEXT("%s: the swim's speed"), How), Move->MaxSwimSpeed, SwimSpeed);
+		TestEqual(FString::Printf(TEXT("%s: the swim's braking"), How), Move->BrakingDecelerationSwimming, 777.f);
+		TestEqual(FString::Printf(TEXT("%s: the swim's buoyancy"), How), Move->Buoyancy, 0.5f);
+		// The gait table leaves a swimmer's values alone (its row applies on the ground and in the air only).
+		Move->ApplyGaitTable();
+		TestEqual(FString::Printf(TEXT("%s: the gait table keeps the swim's acceleration"), How), Move->MaxAcceleration, 256.f);
+	};
+
+	// A correction from the server, or a simulated proxy's replicated mode: the packed mode applied.
+	Walk(TEXT("Before the correction"));
+	Move->ApplyNetworkMovementMode(static_cast<uint8>(MOVE_Swimming));
+	ExpectSwim(TEXT("Swimming by a correction"));
+	// Out of the water by a correction too: the ground's acceleration back (G154), the row again on the next move.
+	Move->ApplyNetworkMovementMode(static_cast<uint8>(MOVE_Walking));
+	TestTrue(TEXT("Walking by a correction: the swim's acceleration gone"), Move->MaxAcceleration > 256.f);
+
+	// Any other mode change into the water (a teleport's settle, a replay of moves from a corrected swimming state).
+	Walk(TEXT("Before the mode change"));
+	Move->SetMovementMode(MOVE_Swimming);
+	ExpectSwim(TEXT("Swimming by a mode change"));
+
+	// From the air (a fall into the sea) the same.
+	Move->SetMovementMode(MOVE_Falling);
+	TestTrue(TEXT("Falling: the swim's acceleration gone"), Move->MaxAcceleration > 256.f);
+	Move->MaxSwimSpeed = 1.f;
+	Move->SetMovementMode(MOVE_Swimming);
+	ExpectSwim(TEXT("Swimming from a fall"));
+
+	// Already swimming: a mode set again changes nothing (a correction that agrees with the client).
+	Move->MaxAcceleration = 300.f;
+	Move->SetMovementMode(MOVE_Swimming);
+	TestEqual(TEXT("Swimming again: no new entry, the values left"), Move->MaxAcceleration, 300.f);
+
+	Walk(TEXT("After the swims"));
+	return true;
+}
+
+// ---------------------------------------------------------------------------
 // The held set's gait caps (the locomotion state machine plan's L2, D91): the walk, run and sprint rows at the clip set's
 // forward caps, the strafe and backward caps in proportion; only while the state machine plays (the saved-move flag);
 // and on a spawned player, the caps the character gives its movement and the row the tick applies.

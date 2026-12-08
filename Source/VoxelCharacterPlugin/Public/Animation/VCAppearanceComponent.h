@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Components/LODSyncComponent.h"
 #include "VoxelCoreTypes.h"
 #include "VCAppearanceComponent.generated.h"
 
@@ -44,6 +45,16 @@ public:
 	/** @return The appearance worn; null for the class's own body */
 	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Appearance")
 	const UVCCharacterAppearance* GetAppearance() const { return Current; }
+
+	/** @return The spawned parts actor (a MetaHuman's Blueprint) whose meshes dress the body; null when none */
+	const AActor* GetPartsActor() const { return PartsActor; }
+
+	/**
+	 * How many times a dressing has asked for an appearance's parts class (loading it when it is not in memory), over the
+	 * process: a test reads it around a dressing (G321: a dedicated server that read the body ahead asks for none).
+	 * @return The count
+	 */
+	static int32 GetPartsClassRequests() { return PartsClassRequests; }
 
 	/** @return The anim class the worn appearance names; null when it names none */
 	UClass* GetAppearanceAnimClass() const;
@@ -92,6 +103,31 @@ public:
 	 */
 	void RefreshSimulations();
 
+	/**
+	 * Takes the named parts out of the parts actor's LOD sync and clears the LOD it forced on them, or gives the sync its
+	 * own list back (G278). A MetaHuman's sync forces every part to the LOD its face wants, and the face's first step
+	 * lies between the aim camera and the third-person camera: each draw of the bow flips it. A part that changes LOD
+	 * rebuilds its required bones, and the engine counts a leader-pose follower's change as its leader's (the body's pose
+	 * drivers and control rig, 12 ms). Out of the sync a follower takes its leader's LOD and changes only when it does.
+	 * @param Sync     The parts actor's LOD sync
+	 * @param Original The sync's own list of components
+	 * @param OnBody   The names of the parts to take out (none: the sync's own list)
+	 * @return How many components the sync lists afterwards
+	 */
+	static int32 SetPartsOnBodyLOD(ULODSyncComponent& Sync, const TArray<FComponentSync>& Original, const TArray<FName>& OnBody);
+
+	/**
+	 * Pure: the LOD to force on the parts actor's sync so that the parts left in it (a MetaHuman's face, hoodie and
+	 * grooms) step with the body (D195): the body's LOD, within the sync's count.
+	 * @param BodyLOD The character mesh's predicted LOD (-1: none yet)
+	 * @param NumLODs The sync's LOD count (0 or less: no limit)
+	 * @return The LOD to force; -1 when the body has none yet
+	 */
+	static int32 PickBodySyncLOD(int32 BodyLOD, int32 NumLODs);
+
+	/** Applies `vc.Appearance.PartsOnBodyLOD` to the worn parts actor's LOD sync (G278, D195); none: nothing to do. */
+	void ApplyPartsLOD();
+
 private:
 	/** Points each rigid-body node's gravity along the owner's movement's gravity. */
 	void UpdateSimulationGravity();
@@ -133,6 +169,19 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<AActor> PartsActor;
 
+	/**
+	 * The parts actor's LOD sync (a MetaHuman's), its own list of components and forced LOD, and the parts that follow
+	 * the body by leader pose (G278); whether the sync is forced to the body's LOD each tick (D195).
+	 */
+	TWeakObjectPtr<ULODSyncComponent> PartsLODSync;
+	TArray<FComponentSync> OriginalPartsSync;
+	int32 OriginalPartsSyncForcedLOD = INDEX_NONE;
+	TArray<FName> LeaderPoseParts;
+	bool bPartsSyncOnBody = false;
+
+	/** Forces the parts actor's sync to the body's LOD (each tick while bPartsSyncOnBody). */
+	void UpdatePartsSyncOnBody();
+
 	/** The class's own body and its material overrides, kept on the first change. */
 	UPROPERTY(Transient)
 	TObjectPtr<USkeletalMesh> OriginalMesh;
@@ -141,4 +190,7 @@ private:
 	TArray<TObjectPtr<UMaterialInterface>> OriginalMaterials;
 
 	bool bCapturedOriginal = false;
+
+	/** GetPartsClassRequests' count. */
+	static int32 PartsClassRequests;
 };

@@ -54,6 +54,20 @@
 // Terrain Ready Spawn
 // ---------------------------------------------------------------------------
 
+static TAutoConsoleVariable<int32> CVarSpawnPlaceAfterPossession(
+	TEXT("vc.Spawn.PlaceAfterPossession"), 1,
+	TEXT("A/B (G338): 1 the server places a pawn whose terrain wait found its ground before the pawn had a controller (the game "
+		 "mode possesses a player's pawn after spawning it: a player who joins where the server has the ground, a respawn) once "
+		 "a controller takes it, so a remote player's pawn is held for its own client's wait (G205) as the first player's is, "
+		 "and both machines place it from the same spot; a pawn with its collision off has no floor (the floor grace made "
+		 "one up, and the walking mode the server's restart sets at possession lifted the held copy 2.15 uu); and a client "
+		 "reports its pawn's wait done only once the pawn's play has begun (a pawn taken before reported at once, and the "
+		 "server released its held copy before the client's wait began). 0 the old path: "
+		 "placed at once, walking, while its client still holds its copy: the client's first move was corrected (99.5 uu in "
+		 "height on VoxelDemo) and its own placement, from the server's placed spot, twice more (about 14 uu). Read at each "
+		 "placement, floor check and report."),
+	ECVF_Default);
+
 void AVCCharacterBase::FreezeForTerrainWait()
 {
 	GetCharacterMovement()->DisableMovement();
@@ -61,6 +75,8 @@ void AVCCharacterBase::FreezeForTerrainWait()
 	bIsWaitingForTerrain = true;
 	TerrainWaitElapsed = 0.f;
 	bLoggedOwningClientWait = false;
+	bPlacementAwaitsController = false;
+	bAwaitedController = false;
 	UE_LOG(LogVoxelCharacter, Log, TEXT("Waiting for terrain collision before placing character..."));
 }
 
@@ -95,6 +111,28 @@ bool AVCCharacterBase::IsWaitingForOwningClientTerrain() const
 	// A remote player's pawn only: a local player (standalone, a listen server's host) and an AI have no other machine.
 	const APlayerController* PC = Cast<APlayerController>(GetController());
 	return PC && !PC->IsLocalController();
+}
+
+bool AVCCharacterBase::ShouldAwaitController() const
+{
+	// Once a wait: the placement made after it (at possession, or the next tick) goes ahead whoever holds the pawn.
+	return HasAuthority() && !bAwaitedController && !GetController() && TerrainWaitElapsed < TerrainWaitTimeout
+		&& CVarSpawnPlaceAfterPossession.GetValueOnGameThread() != 0;
+}
+
+void AVCCharacterBase::PlaceAfterAwaitingController()
+{
+	if (!bPlacementAwaitsController)
+	{
+		return;
+	}
+	bPlacementAwaitsController = false;
+	if (bIsWaitingForTerrain)
+	{
+		UE_LOG(LogVoxelCharacter, Log, TEXT("%s: placing it now that %s holds it."), *GetName(),
+			GetController() ? *GetController()->GetName() : TEXT("no controller"));
+		PlaceOnTerrainAndResume();
+	}
 }
 
 void AVCCharacterBase::Server_ReportTerrainReady_Implementation()
@@ -268,6 +306,19 @@ static FCollisionResponseParams MakeGroundTraceResponse()
 
 void AVCCharacterBase::PlaceOnTerrainAndResume()
 {
+	// The server's copy with no controller yet (G338): the game mode possesses a player's pawn after the spawn that began
+	// its wait. Placed here, where the server has the ground already (a late player, a respawn), it walked at once while
+	// its client still held its copy, and the hold below never saw a remote player. PossessedBy places it.
+	if (ShouldAwaitController())
+	{
+		bIsWaitingForTerrain = true;
+		bPlacementAwaitsController = true;
+		bAwaitedController = true;
+		UE_LOG(LogVoxelCharacter, Log, TEXT("%s: terrain ready on the server after %.1fs, before a controller holds the pawn; placing it once one does."),
+			*GetName(), TerrainWaitElapsed);
+		return;
+	}
+
 	// A remote player's pawn waits on the server for its client's own wait too: released before, the server's correction
 	// moves the client's pawn, still frozen with its collision off, into walking over ground the client has not cooked
 	// (G205). The tick keeps the wait (and its timeout); Server_ReportTerrainReady releases it.
@@ -413,11 +464,18 @@ void AVCCharacterBase::PlaceOnTerrainAndResume()
 	ReportTerrainReadyToServer();
 }
 
-void AVCCharacterBase::ReportTerrainReadyToServer()
+bool AVCCharacterBase::CanReportTerrainReady() const
 {
 	// The owning client's own pawn only, once a pawn; a pawn that became the client's after its wait (PawnClientRestart
-	// after the placement) reports from Restart.
-	if (bReportedTerrainReady || HasAuthority() || GetLocalRole() != ROLE_AutonomousProxy || bIsWaitingForTerrain)
+	// after the placement) reports from Restart. One whose play has not begun has not waited yet (G338): its BeginPlay
+	// begins the wait, whose placement reports.
+	return !bReportedTerrainReady && !HasAuthority() && GetLocalRole() == ROLE_AutonomousProxy && !bIsWaitingForTerrain
+		&& (HasActorBegunPlay() || CVarSpawnPlaceAfterPossession.GetValueOnGameThread() == 0);
+}
+
+void AVCCharacterBase::ReportTerrainReadyToServer()
+{
+	if (!CanReportTerrainReady())
 	{
 		return;
 	}

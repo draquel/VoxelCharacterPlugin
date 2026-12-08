@@ -576,6 +576,88 @@ public:
 	float WindClientSlackFloor = 50.f;
 
 	/**
+	 * Seconds after the server's speed multiplier changes (a gameplay effect on MoveSpeedMultiplier: the cold, a slow)
+	 * in which it still accepts a client's move made with the value it replaced (G242): the attribute reaches the client
+	 * a trip after the server applied it, and the moves the client made before it arrive a trip after that. Past the
+	 * grace, a move with another value is simulated with the server's and corrected.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VoxelCharacter|Movement", meta = (ClampMin = "0.0"))
+	float SpeedMultiplierClientGrace = 1.f;
+
+	/**
+	 * Pure: the speed multiplier the server simulates a client's move with (G242): the client's when it is the server's
+	 * current value, or the value that one replaced within SpeedMultiplierClientGrace of the change; otherwise the
+	 * server's current value.
+	 * @param ClientMultiplier The multiplier the client sent with the move
+	 * @param Current The server's multiplier
+	 * @param Previous The value the server's multiplier had before its last change
+	 * @param SecondsSinceChange Seconds since that change on the server (negative: never changed)
+	 * @param Grace SpeedMultiplierClientGrace
+	 * @param bOutRejected Receives whether the client's value was neither
+	 * @return The multiplier the server simulates the move with
+	 */
+	static float ResolveClientSpeedMultiplier(float ClientMultiplier, float Current, float Previous, double SecondsSinceChange, float Grace, bool& bOutRejected);
+
+	/** The most moves one client frame is sent as (G337): the world's frame is at most MaxUndilatedFrameTime (0.4 s),
+	 *  which needs 4 moves of 0.125 s; a larger time dilation is clamped as the engine clamps one move. */
+	static constexpr int32 MaxClientMovePieces = 8;
+
+	/**
+	 * Pure: the moves a networked client's frame is sent as (G337). The engine sends one move and clamps it to
+	 * MaxMoveDeltaTime (0.125 s) while the move's time stamp advances by the whole frame; a server that heard nothing
+	 * for MAXCLIENTUPDATEINTERVAL (0.25 s) has meanwhile moved the pawn on by the whole silence itself
+	 * (ForcePositionUpdate), so after a frame over about 0.25 s the server was ahead of the client by the frame less
+	 * 0.125 s of walking, and corrected it. Split, the frame is sent as equal moves no longer than MaxMoveDeltaTime: the
+	 * client covers the whole frame, as the server does, and every move is one the server accepts as today.
+	 * @param FrameSeconds the frame's movement time (the tick's DeltaTime)
+	 * @param MaxMoveSeconds the longest move the server accepts (MaxMoveDeltaTime times the time dilation)
+	 * @param bSplit whether to split (vc.Net.SplitLongFrames); false gives the engine's one move
+	 * @param OutPieces receives each move's time, in order: one move of FrameSeconds when it fits or bSplit is false
+	 *        (the engine then clamps it); else equal pieces, at most MaxClientMovePieces of them (the last ones clamped
+	 *        beyond that, as the engine's one move is)
+	 * @return the number of moves
+	 */
+	static int32 PlanClientMovePieces(float FrameSeconds, float MaxMoveSeconds, bool bSplit, TArray<float, TInlineAllocator<MaxClientMovePieces>>& OutPieces);
+
+	/** @return Whether a networked client splits a long frame into several moves (vc.Net.SplitLongFrames, G337) */
+	static bool SplitsLongFrames();
+
+	/** The speed multiplier of the move being simulated (a replayed move's own, G242). */
+	void SetMoveSpeedMultiplier(float Multiplier) { MoveSpeedMultiplier = Multiplier; }
+
+	/** @return The speed multiplier of the move being simulated (G242) */
+	float GetMoveSpeedMultiplier() const { return MoveSpeedMultiplier; }
+
+	/**
+	 * Pure: a swimmer's top speed (G322), the one rule every machine computes MaxSwimSpeed by: the walk's base speed
+	 * times VoxelSwimmingSpeedMultiplier times a speed multiplier, multiplied in that order so the multiplier 1 gives the
+	 * swim's speed of before G322 to the bit.
+	 * @param BaseWalkSpeed The walk's base speed (BaseMaxWalkSpeed)
+	 * @param SwimSpeedMultiplier VoxelSwimmingSpeedMultiplier
+	 * @param SpeedMultiplier The move's speed multiplier (vc.Move.SwimSpeedAtOnce 1) or the one the swim's first move had (0)
+	 * @return The swim's top speed, uu/s
+	 */
+	static float ComputeSwimSpeed(float BaseWalkSpeed, float SwimSpeedMultiplier, float SpeedMultiplier)
+	{
+		return BaseWalkSpeed * SwimSpeedMultiplier * SpeedMultiplier;
+	}
+
+	/** @return Whether a change of the speed multiplier reaches a swimmer at once (vc.Move.SwimSpeedAtOnce 1, the default, D206 (b)) or at its next entry (0) */
+	static bool IsSwimSpeedAtOnce();
+
+	/** @return The speed multiplier the current swim's first move had (G322); below 0 out of the water or before that move */
+	float GetSwimEntrySpeedMultiplier() const { return SwimEntrySpeedMultiplier; }
+
+	/** On the server: the swim's entry multiplier at the move a pending correction is for, which the correction carries (G322). */
+	float GetCorrectionSwimEntrySpeedMultiplier() const { return CorrectionSwimEntrySpeedMultiplier; }
+
+	/**
+	 * The engine's handling of the server's response, then, for a correction, the swim's entry multiplier it carries
+	 * (G322): a client put into swimming by the correction, or corrected while swimming, swims with the server's.
+	 */
+	virtual void ClientHandleMoveResponse(const FCharacterMoveResponseDataContainer& MoveResponse) override;
+
+	/**
 	 * Pure: the air a move carries, the wind times the exposure rounded to whole uu/s per axis within an int16, so the
 	 * client simulates with exactly what the move data sends (G220).
 	 * @param Air The wind at the pawn times its exposure, world uu/s
@@ -1035,6 +1117,14 @@ public:
 	virtual FNetworkPredictionData_Client* GetPredictionData_Client() const override;
 
 protected:
+	/**
+	 * A locally controlled pawn's move for this frame. On a networked client a frame longer than the longest move the
+	 * server accepts is sent as several moves (PlanClientMovePieces, vc.Net.SplitLongFrames, G337), each one the
+	 * engine's own move: the jump input checked, the acceleration from the frame's input, saved and sent. A server, a
+	 * listen host's own pawn and a standalone game move as the engine does.
+	 */
+	virtual void ControlledCharacterMove(const FVector& InputVector, float DeltaSeconds) override;
+
 	/** A locally controlled client's move: the air from this machine's read, quantized, before the move is saved (G220). */
 	virtual void ReplicateMoveToServer(float DeltaTime, const FVector& NewAcceleration) override;
 
@@ -1140,9 +1230,23 @@ protected:
 
 	/**
 	 * Ends debug flight when another mode takes over (a landing, a teleport's settle, death); restores the ground's
-	 * acceleration on any way out of the water (G154: a flight or a teleport from the water kept the swim's 256).
+	 * acceleration on any way out of the water (G154: a flight or a teleport from the water kept the swim's 256) and
+	 * applies the swim's settings on any way in (G314: a client the server's correction put into swimming kept the
+	 * walk's acceleration).
 	 */
 	virtual void OnMovementModeChanged(EMovementMode PreviousMovementMode, uint8 PreviousCustomMode) override;
+
+	/**
+	 * The swim's settings, on entering swimming: MaxSwimSpeed (ComputeSwimSpeed with the GAS speed multiplier, until the
+	 * swim's first move sets it from the move's, G322), Buoyancy, BrakingDecelerationSwimming and MaxAcceleration from
+	 * the Swimming* properties. The gait table leaves a swimmer's values alone, so they hold until the pawn leaves the water.
+	 */
+	void ApplySwimSettings();
+
+	/** The engine's handling of a client's move error, then the swim's entry multiplier a correction it records carries (G322). */
+	using Super::ServerMoveHandleClientError;
+	virtual void ServerMoveHandleClientError(float ClientTimeStamp, float DeltaTime, const FVector& Accel, const FVector& RelativeClientLocation,
+		FMovementBaseInterfaceData* ClientMovementBaseInterfaceData, FName ClientBaseBoneName, uint8 ClientMovementMode) override;
 
 public:
 	/** The eased face-aim flip's turn while it is pending (C4), else the engine's rotation. Public as the engine's is. */
@@ -1185,8 +1289,38 @@ protected:
 	/** Base MaxAcceleration before swimming override. Captured on BeginPlay. */
 	float BaseMaxAcceleration = 0.f;
 
-	/** Current GAS speed multiplier (default 1.0). */
+	/** Current GAS speed multiplier (default 1.0): the MoveSpeedMultiplier attribute's value on this machine. */
 	float GASSpeedMultiplier = 1.f;
+
+	/**
+	 * The speed multiplier the move being simulated uses (the gait table's speeds, G242): this machine's
+	 * GASSpeedMultiplier where it moves the pawn itself, the client's sent value on the server (checked,
+	 * ResolveClientSpeedMultiplier), the saved move's in a replay.
+	 */
+	float MoveSpeedMultiplier = 1.f;
+
+	/** On the server: the multiplier's value before its last change, and the world time of that change (G242; -1 = none). */
+	float PreviousGASSpeedMultiplier = 1.f;
+	double GASSpeedMultiplierChangedSeconds = -1.0;
+
+	/**
+	 * The speed multiplier the current swim's first move had (G322): the swim keeps it under vc.Move.SwimSpeedAtOnce 0.
+	 * Below 0 out of the water and from an entry until the swim's first move takes it (PerformMovement); a correction
+	 * gives the server's (ClientHandleMoveResponse), so a client and the server swim with the same one.
+	 */
+	float SwimEntrySpeedMultiplier = -1.f;
+
+	/** On the server: SwimEntrySpeedMultiplier at the move the pending correction is for (ServerMoveHandleClientError, G322). */
+	float CorrectionSwimEntrySpeedMultiplier = -1.f;
+
+	/** On a client: set when the response being handled was taken as a correction (OnClientCorrectionReceived, G322). */
+	bool bSwimCorrectionTaken = false;
+
+	/**
+	 * MaxSwimSpeed from ComputeSwimSpeed with the move's multiplier (vc.Move.SwimSpeedAtOnce 1) or the swim's entry
+	 * one (0), taking the move's as the entry one at the swim's first move (G322). Swimming only.
+	 */
+	void UpdateSwimSpeed();
 
 	/** Was the character grounded last frame? Used for floor grace logic. */
 	bool bWasGroundedLastFrame = false;

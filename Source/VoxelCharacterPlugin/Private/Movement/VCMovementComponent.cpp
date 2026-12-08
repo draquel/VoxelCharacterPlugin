@@ -32,6 +32,13 @@
 #endif
 #include "GameFramework/CharacterMovementReplication.h"
 
+/** Whether the G338 change is on: vc.Spawn.PlaceAfterPossession, registered with the character (VCCharacterBase_Spawn.cpp). */
+static bool PlacesAfterPossession()
+{
+	static IConsoleVariable* const Var = IConsoleManager::Get().FindConsoleVariable(TEXT("vc.Spawn.PlaceAfterPossession"));
+	return Var == nullptr || Var->GetInt() != 0;
+}
+
 namespace
 {
 	TAutoConsoleVariable<int32> CVarTraceMoves(
@@ -41,6 +48,37 @@ namespace
 		TEXT("([VCMove] C / S, by the move's time stamp): the move's end, velocity and the inputs each machine reads for\n")
 		TEXT("itself (the surface's friction scale, the wetness, the gait's values, the floor), to set beside the server's\n")
 		TEXT("correction lines (p.NetShowCorrections 1, the same time stamp)."),
+		ECVF_Default);
+
+	TAutoConsoleVariable<int32> CVarSplitLongFrames(
+		TEXT("vc.Net.SplitLongFrames"),
+		1,
+		TEXT("How a networked client sends its own pawn's move for a frame longer than MaxMoveDeltaTime (0.125 s) (G337).\n")
+		TEXT("1 (default): as several equal moves no longer than it, so the client covers the whole frame; a server that\n")
+		TEXT("heard nothing for MAXCLIENTUPDATEINTERVAL (0.25 s) moves the pawn on by the whole silence itself, and before\n")
+		TEXT("this a frame over about 0.25 s ended with a correction of the frame less 0.125 s of the walk (a meter after\n")
+		TEXT("a frame of 0.3 s at a run). Every move is one the server accepts as before. 0: the engine's one move, clamped\n")
+		TEXT("to 0.125 s while its time stamp advances by the whole frame. Read by the client only; for A/B runs."),
+		ECVF_Default);
+
+	TAutoConsoleVariable<int32> CVarSwimSettingsOnEntry(
+		TEXT("vc.Move.SwimSettingsOnEntry"),
+		1,
+		TEXT("1 (default): the swim's settings (MaxAcceleration from SwimmingMaxAcceleration, MaxSwimSpeed, Buoyancy,\n")
+		TEXT("BrakingDecelerationSwimming) apply on every way into swimming (OnMovementModeChanged): the pawn's own water\n")
+		TEXT("check, a server's correction, a simulated proxy's replicated mode. 0: only where the pawn's own water check\n")
+		TEXT("switches the mode, the behaviour before G314 (a client put into swimming by a correction swam with the walk's\n")
+		TEXT("acceleration and was corrected on nearly every swim move). For A/B runs; set it on every process."),
+		ECVF_Default);
+
+	TAutoConsoleVariable<int32> CVarSwimSpeedAtOnce(
+		TEXT("vc.Move.SwimSpeedAtOnce"),
+		1,
+		TEXT("How a change of the speed multiplier (the MoveSpeedMultiplier attribute: the cold, a slow) reaches a swimmer\n")
+		TEXT("(G322, D206). 1 (default, D206 (b)): at once, from each move's own multiplier, as the walk's speeds take it.\n")
+		TEXT("0: the swim keeps the multiplier its first move had until the pawn leaves the water, the feel of before G322.\n")
+		TEXT("Under both a client and the server swim with the same one (the move's multiplier; the entry's, which a\n")
+		TEXT("correction carries). For A/B runs; set it on every process."),
 		ECVF_Default);
 
 	/**
@@ -61,6 +99,8 @@ namespace
 
 		/** The air the move pushed with (G220). */
 		FVector SavedWindAir = FVector::ZeroVector;
+		/** The speed multiplier the move ran with (G242). */
+		float SavedSpeedMultiplier = 1.f;
 		/** The wind's drift and airborne time before the move and after it. */
 		FVCWindMoveState StartWind;
 		FVCWindMoveState EndWind;
@@ -73,6 +113,7 @@ namespace
 			bSavedWantsToWalk = 0;
 			bSavedWantsClipGaitCaps = 0;
 			SavedWindAir = FVector::ZeroVector;
+			SavedSpeedMultiplier = 1.f;
 			StartWind = FVCWindMoveState();
 			EndWind = FVCWindMoveState();
 		}
@@ -103,7 +144,8 @@ namespace
 		{
 			const FSavedMove_VC* Other = static_cast<const FSavedMove_VC*>(NewMove.Get());
 			if (bSavedWantsToSprint != Other->bSavedWantsToSprint || bSavedWantsToAscend != Other->bSavedWantsToAscend
-				|| bSavedWantsToWalk != Other->bSavedWantsToWalk || bSavedWantsClipGaitCaps != Other->bSavedWantsClipGaitCaps)
+				|| bSavedWantsToWalk != Other->bSavedWantsToWalk || bSavedWantsClipGaitCaps != Other->bSavedWantsClipGaitCaps
+				|| SavedSpeedMultiplier != Other->SavedSpeedMultiplier)
 			{
 				return false;
 			}
@@ -120,6 +162,7 @@ namespace
 				bSavedWantsToWalk = Movement->bWantsToWalk;
 				bSavedWantsClipGaitCaps = Movement->bWantsClipGaitCaps;
 				SavedWindAir = Movement->GetWindMoveState().Air;
+				SavedSpeedMultiplier = Movement->GetMoveSpeedMultiplier();
 			}
 		}
 
@@ -165,21 +208,28 @@ namespace
 				Movement->bWantsClipGaitCaps = bSavedWantsClipGaitCaps;
 				// A replay pushes with the air the move was sent with, not the read at the time of the replay.
 				Movement->SetMoveWindAir(SavedWindAir);
+				// And with the speed multiplier it was made with, not the one replicated since (G242).
+				Movement->SetMoveSpeedMultiplier(SavedSpeedMultiplier);
 			}
 		}
 	};
 
-	/** The move data sent to the server: the engine's, and the move's air (G220), a bit when calm, three int16 when not. */
+	/**
+	 * The move data sent to the server: the engine's, the move's air (G220), a bit when calm, three int16 when not, and
+	 * the move's speed multiplier (G242), a bit when 1, a float when not.
+	 */
 	struct FVCNetworkMoveData : public FCharacterNetworkMoveData
 	{
 		typedef FCharacterNetworkMoveData Super;
 
 		FVector WindAir = FVector::ZeroVector;
+		float SpeedMultiplier = 1.f;
 
 		virtual void ClientFillNetworkMoveData(const FSavedMove_Character& ClientMove, ENetworkMoveType MoveType) override
 		{
 			Super::ClientFillNetworkMoveData(ClientMove, MoveType);
 			WindAir = static_cast<const FSavedMove_VC&>(ClientMove).SavedWindAir;
+			SpeedMultiplier = static_cast<const FSavedMove_VC&>(ClientMove).SavedSpeedMultiplier;
 		}
 
 		virtual bool Serialize(UCharacterMovementComponent& CharacterMovement, FArchive& Ar, UPackageMap* PackageMap, ENetworkMoveType MoveType) override
@@ -197,6 +247,16 @@ namespace
 			else
 			{
 				WindAir = FVector::ZeroVector;
+			}
+			uint8 bHasSpeed = Ar.IsSaving() && SpeedMultiplier != 1.f ? 1 : 0;
+			Ar.SerializeBits(&bHasSpeed, 1);
+			if (bHasSpeed)
+			{
+				Ar << SpeedMultiplier;
+			}
+			else
+			{
+				SpeedMultiplier = 1.f;
 			}
 			return !Ar.IsError();
 		}
@@ -219,12 +279,47 @@ namespace
 	 * terrain's collision, which each machine cooks for itself; G221). bHasBase stays, so the client takes the base for
 	 * unresolved and stands on its own floor where the correction puts it, as it did when the reference failed to
 	 * resolve; the server no longer logs the reference it could not send. A base the position is relative to is kept.
+	 * A correction also carries the swim's entry multiplier at its move (G322): a bit for none (not swimming, or before
+	 * the swim's first move), a bit for 1, else the float.
 	 */
 	struct FVCMoveResponseDataContainer : public FCharacterMoveResponseDataContainer
 	{
+		/** The server's SwimEntrySpeedMultiplier at the corrected move (below 0: none). */
+		float SwimEntrySpeedMultiplier = -1.f;
+
+		virtual bool Serialize(UCharacterMovementComponent& CharacterMovement, FArchive& Ar, UPackageMap* PackageMap) override
+		{
+			const bool bBase = FCharacterMoveResponseDataContainer::Serialize(CharacterMovement, Ar, PackageMap);
+			if (IsCorrection())
+			{
+				uint8 bHasSwimEntry = SwimEntrySpeedMultiplier >= 0.f ? 1 : 0;
+				Ar.SerializeBits(&bHasSwimEntry, 1);
+				if (bHasSwimEntry)
+				{
+					uint8 bOne = SwimEntrySpeedMultiplier == 1.f ? 1 : 0;
+					Ar.SerializeBits(&bOne, 1);
+					if (bOne)
+					{
+						SwimEntrySpeedMultiplier = 1.f;
+					}
+					else
+					{
+						Ar << SwimEntrySpeedMultiplier;
+					}
+				}
+				else if (Ar.IsLoading())
+				{
+					SwimEntrySpeedMultiplier = -1.f;
+				}
+			}
+			return bBase && !Ar.IsError();
+		}
+
 		virtual void ServerFillResponseData(const UCharacterMovementComponent& CharacterMovement, const FClientAdjustment& PendingAdjustment) override
 		{
 			FCharacterMoveResponseDataContainer::ServerFillResponseData(CharacterMovement, PendingAdjustment);
+			const UVCMovementComponent* VCMovement = Cast<UVCMovementComponent>(&CharacterMovement);
+			SwimEntrySpeedMultiplier = IsCorrection() && VCMovement ? VCMovement->GetCorrectionSwimEntrySpeedMultiplier() : -1.f;
 			if (IsCorrection() && !ClientAdjustment.bBaseRelativePosition && FVCReplicatedBase::IsEnabled())
 			{
 				PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -508,6 +603,20 @@ void UVCMovementComponent::PerformMovement(float DeltaTime)
 	// NPCs) starts from the gravity at its own position, so prediction and authority agree with no new replicated state;
 	// simulated proxies take the engine's replicated gravity direction.
 	UpdatePlanetGravity();
+	// The speed multiplier of the move (G242): this machine's own where it moves the pawn itself; a locally controlled
+	// client takes it in ReplicateMoveToServer (a replay from the saved move) and the server, for a client's pawn, from
+	// the move data (MoveAutonomous).
+	const bool bServesClientMoves = CharacterOwner && CharacterOwner->GetLocalRole() == ROLE_Authority && CharacterOwner->IsPlayerControlled()
+		&& !CharacterOwner->IsLocallyControlled();
+	if (CharacterOwner && CharacterOwner->GetLocalRole() != ROLE_AutonomousProxy && !bServesClientMoves)
+	{
+		MoveSpeedMultiplier = GASSpeedMultiplier;
+	}
+	// The swim's speed from the move's multiplier or the swim's entry one, by the same rule on every machine (G322).
+	if (MovementMode == MOVE_Swimming)
+	{
+		UpdateSwimSpeed();
+	}
 	// The gait table's values for this move, from the saved-move state and the rotation mode both sides hold (C4).
 	ApplyGaitTable();
 	// A montage's root motion only while the move has no input (D106), decided from the move itself.
@@ -518,10 +627,69 @@ void UVCMovementComponent::PerformMovement(float DeltaTime)
 	Super::PerformMovement(DeltaTime);
 }
 
+int32 UVCMovementComponent::PlanClientMovePieces(float FrameSeconds, float MaxMoveSeconds, bool bSplit, TArray<float, TInlineAllocator<MaxClientMovePieces>>& OutPieces)
+{
+	OutPieces.Reset();
+	if (!bSplit || MaxMoveSeconds <= 0.f || FrameSeconds <= MaxMoveSeconds)
+	{
+		OutPieces.Add(FrameSeconds);
+		return 1;
+	}
+	// Equal pieces, each under the longest move: a piece of exactly MaxMoveSeconds could come out a rounding over it
+	// from the time stamps' difference (UpdateTimeStampAndDeltaTime) and be clamped.
+	const int32 Count = FMath::Min(FMath::CeilToInt(FrameSeconds / MaxMoveSeconds), MaxClientMovePieces);
+	const float Piece = FrameSeconds / static_cast<float>(Count);
+	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		OutPieces.Add(Piece);
+	}
+	return Count;
+}
+
+bool UVCMovementComponent::SplitsLongFrames()
+{
+	return CVarSplitLongFrames.GetValueOnGameThread() != 0;
+}
+
+void UVCMovementComponent::ControlledCharacterMove(const FVector& InputVector, float DeltaSeconds)
+{
+	// A networked client's own pawn only: the server, a listen host's own pawn and a standalone game simulate the whole
+	// frame in one PerformMovement already.
+	const bool bNetworkedClient = CharacterOwner && CharacterOwner->GetLocalRole() == ROLE_AutonomousProxy && IsNetMode(NM_Client);
+	const FNetworkPredictionData_Client_Character* ClientData = bNetworkedClient ? GetPredictionData_Client_Character() : nullptr;
+	if (!ClientData)
+	{
+		Super::ControlledCharacterMove(InputVector, DeltaSeconds);
+		return;
+	}
+	const UWorld* World = GetWorld();
+	const float MaxMove = ClientData->MaxMoveDeltaTime * (World ? CharacterOwner->GetActorTimeDilation(*World) : 1.f);
+	TArray<float, TInlineAllocator<MaxClientMovePieces>> Pieces;
+	const int32 Count = PlanClientMovePieces(DeltaSeconds, MaxMove, SplitsLongFrames(), Pieces);
+	if (Count > 1 && CVarTraceMoves.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogVoxelCharacter, Log, TEXT("[VCMove] %s: a frame of %.4f s sent as %d moves of %.4f s (G337)"),
+			*CharacterOwner->GetName(), DeltaSeconds, Count, Pieces[0]);
+	}
+	// Each piece is the engine's own move (the jump input checked for it, the acceleration from the frame's input, the
+	// move saved and sent), as the server simulates each move it receives and as a correction's replay does.
+	for (const float Piece : Pieces)
+	{
+		// A move can end the pawn (out of the world's bounds): no further piece then.
+		if (!HasValidData())
+		{
+			break;
+		}
+		Super::ControlledCharacterMove(InputVector, Piece);
+	}
+}
+
 void UVCMovementComponent::ReplicateMoveToServer(float DeltaTime, const FVector& NewAcceleration)
 {
 	// This move's air from this machine's read; the saved move keeps it and the move data sends it (G220).
 	MoveWindAir = ReadWindAir();
+	// And the speed multiplier from the attribute as this machine has it (G242).
+	MoveSpeedMultiplier = GASSpeedMultiplier;
 	Super::ReplicateMoveToServer(DeltaTime, NewAcceleration);
 	if (CVarTraceMoves.GetValueOnGameThread() != 0)
 	{
@@ -542,12 +710,13 @@ void UVCMovementComponent::TraceMove(const TCHAR* Side, float TimeStamp, float D
 	}
 	const FHitResult& Floor = CurrentFloor.HitResult;
 	UE_LOG(LogVoxelCharacter, Log,
-		TEXT("[VCMove] %s %s t=%.4f dt=%.4f loc=(%.2f,%.2f,%.2f) vel=(%.2f,%.2f,%.2f) acc=(%.1f,%.1f) mode=%d fric=%.3f scale=%.4f wet=%.4f surf=%d maxspd=%.2f maxacc=%.1f brake=%.1f air=(%.0f,%.0f) floor=%s z=%.2f n=%.4f"),
+		TEXT("[VCMove] %s %s t=%.4f dt=%.4f loc=(%.2f,%.2f,%.2f) vel=(%.2f,%.2f,%.2f) acc=(%.1f,%.1f) mode=%d fric=%.3f scale=%.4f wet=%.4f surf=%d maxspd=%.2f maxacc=%.1f brake=%.1f air=(%.0f,%.0f) floor=%s z=%.2f n=%.4f swim=%.4f mult=%.4f"),
 		Side, *CharacterOwner->GetName(), TimeStamp, DeltaTime,
 		UpdatedComponent->GetComponentLocation().X, UpdatedComponent->GetComponentLocation().Y, UpdatedComponent->GetComponentLocation().Z,
 		Velocity.X, Velocity.Y, Velocity.Z, Acceleration.X, Acceleration.Y, static_cast<int32>(MovementMode.GetValue()),
 		GroundFriction, GroundFrictionScale, CachedWeatherWetness, static_cast<int32>(CurrentSurfaceType), MaxWalkSpeed, MaxAcceleration,
-		BrakingDecelerationWalking, MoveWindAir.X, MoveWindAir.Y, *GetNameSafe(Floor.GetComponent()), Floor.ImpactPoint.Z, Floor.ImpactNormal.Z);
+		BrakingDecelerationWalking, MoveWindAir.X, MoveWindAir.Y, *GetNameSafe(Floor.GetComponent()), Floor.ImpactPoint.Z, Floor.ImpactNormal.Z,
+		MaxSwimSpeed, MoveSpeedMultiplier);
 }
 
 void UVCMovementComponent::MoveAutonomous(float ClientTimeStamp, float DeltaTime, uint8 CompressedFlags, const FVector& NewAccel)
@@ -566,6 +735,18 @@ void UVCMovementComponent::MoveAutonomous(float ClientTimeStamp, float DeltaTime
 					*GetNameSafe(CharacterOwner), *MoveData->WindAir.ToCompactString(), *CachedWeatherMeanWind.ToCompactString(), CachedWeatherGustiness,
 					*MoveWindAir.ToCompactString());
 			}
+			// The speed multiplier the client moved with, when it is the server's or the value the server replaced a
+			// moment ago: a gameplay effect on the speed is applied here a trip before the client has it (G242).
+			bool bRejected = false;
+			const UWorld* World = GetWorld();
+			const double SinceChange = World && GASSpeedMultiplierChangedSeconds >= 0.0 ? World->GetTimeSeconds() - GASSpeedMultiplierChangedSeconds : -1.0;
+			MoveSpeedMultiplier = ResolveClientSpeedMultiplier(MoveData->SpeedMultiplier, GASSpeedMultiplier, PreviousGASSpeedMultiplier, SinceChange,
+				SpeedMultiplierClientGrace, bRejected);
+			if (bRejected)
+			{
+				UE_LOG(LogVoxelCharacter, Verbose, TEXT("%s: the client's speed multiplier %.3f is neither the server's %.3f nor its previous %.3f within %.2f s; the server's used."),
+					*GetNameSafe(CharacterOwner), MoveData->SpeedMultiplier, GASSpeedMultiplier, PreviousGASSpeedMultiplier, SpeedMultiplierClientGrace);
+			}
 		}
 	}
 	Super::MoveAutonomous(ClientTimeStamp, DeltaTime, CompressedFlags, NewAccel);
@@ -581,6 +762,8 @@ void UVCMovementComponent::OnClientCorrectionReceived(FNetworkPredictionData_Cli
 {
 	Super::OnClientCorrectionReceived(ClientData, TimeStamp, NewLocation, NewVelocity, NewMovementBaseInterfaceData, NewBaseBoneName, bHasBase,
 		bBaseRelativePosition, ServerMovementMode, ServerGravityDirection);
+	// The response is a correction this machine takes: its swim entry multiplier follows (ClientHandleMoveResponse, G322).
+	bSwimCorrectionTaken = true;
 	// The server's velocity after the acknowledged move carries that move's drift: the replay takes it off from there,
 	// so the drift and the airborne time resume from the move's end, not from this machine's latest tick (G220).
 	if (const FSavedMove_VC* Acked = static_cast<const FSavedMove_VC*>(ClientData.LastAckedMove.Get()))
@@ -619,6 +802,21 @@ FVector UVCMovementComponent::QuantizeWindAir(const FVector& Air)
 		return static_cast<double>(FMath::Clamp(FMath::RoundToInt32(V), static_cast<int32>(MIN_int16), static_cast<int32>(MAX_int16)));
 	};
 	return FVector(Axis(Air.X), Axis(Air.Y), Axis(Air.Z));
+}
+
+float UVCMovementComponent::ResolveClientSpeedMultiplier(float ClientMultiplier, float Current, float Previous, double SecondsSinceChange, float Grace, bool& bOutRejected)
+{
+	bOutRejected = false;
+	if (FMath::IsNearlyEqual(ClientMultiplier, Current, 1.0e-4f))
+	{
+		return ClientMultiplier;
+	}
+	if (SecondsSinceChange >= 0.0 && SecondsSinceChange <= Grace && FMath::IsNearlyEqual(ClientMultiplier, Previous, 1.0e-4f))
+	{
+		return ClientMultiplier;
+	}
+	bOutRejected = true;
+	return Current;
 }
 
 FVector UVCMovementComponent::ClampClientWindAir(const FVector& ClientAir, const FVector& MeanWind, float Gustiness, float Tolerance, float SlackFloor, bool& bOutClamped)
@@ -772,6 +970,77 @@ void UVCMovementComponent::OnMovementModeChanged(EMovementMode PreviousMovementM
 	if (PreviousMovementMode == MOVE_Swimming && MovementMode != MOVE_Swimming && BaseMaxAcceleration > 0.f)
 	{
 		MaxAcceleration = BaseMaxAcceleration;
+	}
+	// A swim's entry multiplier is its own (G322): the swim's first move takes it, out of the water there is none.
+	if ((PreviousMovementMode == MOVE_Swimming) != (MovementMode == MOVE_Swimming))
+	{
+		SwimEntrySpeedMultiplier = -1.f;
+	}
+	// Into the water by any path (G314): the pawn's own water check (UpdateVoxelTerrainContext), a server's correction
+	// (ClientAdjustPosition applies the server's mode), a simulated proxy's replicated mode, a replay of moves from a
+	// corrected state. Only the first applied the swim's settings, so a client the server's correction put into swimming
+	// at a shore swam with the walk's acceleration against the server's swim one, and was corrected nearly every move.
+	if (MovementMode == MOVE_Swimming && PreviousMovementMode != MOVE_Swimming && CVarSwimSettingsOnEntry.GetValueOnGameThread() != 0)
+	{
+		ApplySwimSettings();
+	}
+}
+
+void UVCMovementComponent::ApplySwimSettings()
+{
+	// Until the swim's first move sets it from the move's multiplier (UpdateSwimSpeed): the value a simulated proxy keeps.
+	MaxSwimSpeed = ComputeSwimSpeed(BaseMaxWalkSpeed, VoxelSwimmingSpeedMultiplier, GASSpeedMultiplier);
+	Buoyancy = SwimmingBuoyancy;
+	BrakingDecelerationSwimming = SwimmingBrakingDeceleration;
+	MaxAcceleration = SwimmingMaxAcceleration;
+}
+
+bool UVCMovementComponent::IsSwimSpeedAtOnce()
+{
+	return CVarSwimSpeedAtOnce.GetValueOnGameThread() != 0;
+}
+
+void UVCMovementComponent::UpdateSwimSpeed()
+{
+	// The swim's first move gives the swim its multiplier (G322). That move's multiplier is the same on both machines (the
+	// client's own, sent with the move and taken by the server, G242), so a client and the server that start a swim at the
+	// same move keep the same one; when they start it at different moves the server corrects the client and the
+	// correction carries the server's (ClientHandleMoveResponse).
+	if (SwimEntrySpeedMultiplier < 0.f)
+	{
+		SwimEntrySpeedMultiplier = MoveSpeedMultiplier;
+	}
+	MaxSwimSpeed = ComputeSwimSpeed(BaseMaxWalkSpeed, VoxelSwimmingSpeedMultiplier, IsSwimSpeedAtOnce() ? MoveSpeedMultiplier : SwimEntrySpeedMultiplier);
+}
+
+void UVCMovementComponent::ServerMoveHandleClientError(float ClientTimeStamp, float DeltaTime, const FVector& Accel, const FVector& RelativeClientLocation,
+	FMovementBaseInterfaceData* ClientMovementBaseInterfaceData, FName ClientBaseBoneName, uint8 ClientMovementMode)
+{
+	Super::ServerMoveHandleClientError(ClientTimeStamp, DeltaTime, Accel, RelativeClientLocation, ClientMovementBaseInterfaceData, ClientBaseBoneName,
+		ClientMovementMode);
+	// A correction recorded for this move carries the swim's entry multiplier as the move left it (G322): the response is
+	// filled at the frame's end, after the server may have simulated later moves.
+	const FNetworkPredictionData_Server_Character* ServerData = GetPredictionData_Server_Character();
+	if (ServerData && !ServerData->PendingAdjustment.bAckGoodMove && ServerData->PendingAdjustment.TimeStamp == ClientTimeStamp)
+	{
+		CorrectionSwimEntrySpeedMultiplier = MovementMode == MOVE_Swimming ? SwimEntrySpeedMultiplier : -1.f;
+	}
+}
+
+void UVCMovementComponent::ClientHandleMoveResponse(const FCharacterMoveResponseDataContainer& MoveResponse)
+{
+	bSwimCorrectionTaken = false;
+	Super::ClientHandleMoveResponse(MoveResponse);
+	// A correction taken (not one the engine ignored): the server's swim entry multiplier, the mode being the server's, so
+	// the replay of the moves after it and the swim from here go at the server's speed (G322).
+	if (bSwimCorrectionTaken && MoveResponse.IsCorrection())
+	{
+		bSwimCorrectionTaken = false;
+		SwimEntrySpeedMultiplier = MovementMode == MOVE_Swimming ? static_cast<const FVCMoveResponseDataContainer&>(MoveResponse).SwimEntrySpeedMultiplier : -1.f;
+		if (MovementMode == MOVE_Swimming && SwimEntrySpeedMultiplier >= 0.f)
+		{
+			MaxSwimSpeed = ComputeSwimSpeed(BaseMaxWalkSpeed, VoxelSwimmingSpeedMultiplier, IsSwimSpeedAtOnce() ? MoveSpeedMultiplier : SwimEntrySpeedMultiplier);
+		}
 	}
 }
 
@@ -1172,11 +1441,13 @@ void UVCMovementComponent::UpdateVoxelTerrainContext()
 	{
 		if (!IsSwimming())
 		{
+			// OnMovementModeChanged applies the swim's settings on this entry as on every other (G314); here only with
+			// vc.Move.SwimSettingsOnEntry 0, the behaviour before.
 			SetMovementMode(MOVE_Swimming);
-			MaxSwimSpeed = BaseMaxWalkSpeed * VoxelSwimmingSpeedMultiplier * GASSpeedMultiplier;
-			Buoyancy = SwimmingBuoyancy;
-			BrakingDecelerationSwimming = SwimmingBrakingDeceleration;
-			MaxAcceleration = SwimmingMaxAcceleration;
+			if (CVarSwimSettingsOnEntry.GetValueOnGameThread() == 0)
+			{
+				ApplySwimSettings();
+			}
 		}
 	}
 	else if (IsSwimming() && (!CachedTerrainContext.bIsUnderwater || CachedTerrainContext.WaterDepth < SwimmingExitDepth))
@@ -1219,6 +1490,16 @@ void UVCMovementComponent::UpdateVoxelTerrainContext()
 void UVCMovementComponent::FindFloor(const FVector& CapsuleLocation, FFindFloorResult& OutFloorResult, bool bCanUseCachedLocation, const FHitResult* DownwardSweepResult) const
 {
 	Super::FindFloor(CapsuleLocation, OutFloorResult, bCanUseCachedLocation, DownwardSweepResult);
+
+	// No collision, no floor (the engine's own rule, above): the grace below made a floor up for a pawn whose collision is
+	// off, the terrain wait's, when it stood over ground in its first second. The walking mode that ACharacter::Restart
+	// sets at a possession then lifted the server's held copy of a late player 2.15 uu (the floor adjust from a made-up
+	// floor distance of 0), and the client's first move was corrected by that (G338; vc.Spawn.PlaceAfterPossession 0
+	// keeps the old path).
+	if (!UpdatedComponent || (!UpdatedComponent->IsQueryCollisionEnabled() && PlacesAfterPossession()))
+	{
+		return;
+	}
 
 	// The voxel collision trimesh used to be wound backwards, so top surfaces reported downward normals
 	// and this override flipped them back. The collision manager now winds triangles the way Chaos
@@ -1377,8 +1658,20 @@ float UVCMovementComponent::ImmersionDepth() const
 
 void UVCMovementComponent::OnMoveSpeedAttributeChanged(const FOnAttributeChangeData& Data)
 {
-	GASSpeedMultiplier = FMath::Max(0.f, Data.NewValue);
+	const float NewMultiplier = FMath::Max(0.f, Data.NewValue);
+	if (NewMultiplier != GASSpeedMultiplier)
+	{
+		// The server accepts a client's move made with the value replaced, for a while (G242).
+		PreviousGASSpeedMultiplier = GASSpeedMultiplier;
+		GASSpeedMultiplierChangedSeconds = GetWorld() ? GetWorld()->GetTimeSeconds() : -1.0;
+	}
+	GASSpeedMultiplier = NewMultiplier;
 	MaxWalkSpeed = BaseMaxWalkSpeed * GASSpeedMultiplier;
+	// A simulated proxy runs no moves: with the change at once, its swim speed (the animation's) takes it here (G322).
+	if (MovementMode == MOVE_Swimming && IsSwimSpeedAtOnce() && CharacterOwner && CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy)
+	{
+		MaxSwimSpeed = ComputeSwimSpeed(BaseMaxWalkSpeed, VoxelSwimmingSpeedMultiplier, GASSpeedMultiplier);
+	}
 }
 
 // ---------------------------------------------------------------------------
