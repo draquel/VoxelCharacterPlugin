@@ -132,6 +132,7 @@ void UVCArrowMovementComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		WindHeading = Velocity.GetSafeNormal();
 	}
 	RefreshWind(DeltaTime);
+	// The zero vector when there is no UpdatedComponent before the tick: harmless, as it is read only when there is one after
 	const FVector StartLocation = UpdatedComponent ? UpdatedComponent->GetComponentLocation() : FVector::ZeroVector;
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	// A stop (a hit, the arrow sticking) clears UpdatedComponent.
@@ -172,6 +173,8 @@ bool UVCArrowMovementComponent::StopInUncookedGround(const UVoxelChunkManager& C
 		{
 			return false;
 		}
+		// FindEntryPoint takes the tick's start to be in air: an arrow whose tick starts inside generated ground stops at
+		// its start
 		const FVector Entry = FindEntryPoint([&ChunkManager](const FVector& Point) { return ChunkManager.IsUnderGeneratedGround(Point); },
 			StartLocation, Location);
 		const FVector EntryUp = ChunkManager.GetUpVectorAt(Entry);
