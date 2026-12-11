@@ -224,6 +224,10 @@ bool FVCTerrainQueryHelper::FindSpawnablePosition(
 		return false;
 	}
 
+	// The search's elapsed time, in microseconds, ends each result line below (the relief readers' cost is checked against it)
+	const double StartSeconds = FPlatformTime::Seconds();
+	auto ElapsedUs = [StartSeconds]() { return (FPlatformTime::Seconds() - StartSeconds) * 1.0e6; };
+
 	const float ChunkWorldSize = Config->ChunkSize * Config->VoxelSize;
 	// Terrain heights are world Z, so the water surface is too: the sea at its level, where generation floods, wherever
 	// WorldOrigin is (G19; the nav, swim and NPC code read the same water levels); its sphere on a planet, SP-E1. With a
@@ -258,8 +262,8 @@ bool FVCTerrainQueryHelper::FindSpawnablePosition(
 		if (FindPlanetSpawnPoint(Centre, Radius, StartDirection, ChunkWorldSize, MaxSearchRadius, SurfaceAt, Water, OutPosition, Ring))
 		{
 			UE_LOG(LogVoxelCharacter, Log,
-				TEXT("FindSpawnablePosition: planet surface at (%.0f, %.0f, %.0f), altitude %.0f, ring %d (%.0f of arc from the start)."),
-				OutPosition.X, OutPosition.Y, OutPosition.Z, ChunkMgr->GetAltitudeAt(OutPosition), Ring, Ring * ChunkWorldSize);
+				TEXT("FindSpawnablePosition: planet surface at (%.0f, %.0f, %.0f), altitude %.0f, ring %d (%.0f of arc from the start), %.0f us."),
+				OutPosition.X, OutPosition.Y, OutPosition.Z, ChunkMgr->GetAltitudeAt(OutPosition), Ring, Ring * ChunkWorldSize, ElapsedUs());
 			return true;
 		}
 		// The rest of the planet (WM-BP11, G36): a big planet's open sea can lie hundreds of km across.
@@ -268,13 +272,13 @@ bool FVCTerrainQueryHelper::FindSpawnablePosition(
 			SurfaceAt, Water, OutPosition, Arc))
 		{
 			UE_LOG(LogVoxelCharacter, Log,
-				TEXT("FindSpawnablePosition: no land within %.0f of arc; the nearest land found on the planet at (%.0f, %.0f, %.0f), altitude %.0f, %.0f of arc from the start."),
-				MaxSearchRadius, OutPosition.X, OutPosition.Y, OutPosition.Z, ChunkMgr->GetAltitudeAt(OutPosition), Arc);
+				TEXT("FindSpawnablePosition: no land within %.0f of arc; the nearest land found on the planet at (%.0f, %.0f, %.0f), altitude %.0f, %.0f of arc from the start, %.0f us."),
+				MaxSearchRadius, OutPosition.X, OutPosition.Y, OutPosition.Z, ChunkMgr->GetAltitudeAt(OutPosition), Arc, ElapsedUs());
 			return true;
 		}
 		UE_LOG(LogVoxelCharacter, Warning,
-			TEXT("FindSpawnablePosition: no land above the sea within %.0f of arc of direction (%.3f, %.3f, %.3f) on the planet."),
-			MaxSearchRadius, StartDirection.X, StartDirection.Y, StartDirection.Z);
+			TEXT("FindSpawnablePosition: no land above the sea within %.0f of arc of direction (%.3f, %.3f, %.3f) on the planet, %.0f us."),
+			MaxSearchRadius, StartDirection.X, StartDirection.Y, StartDirection.Z, ElapsedUs());
 		return false;
 	}
 
@@ -310,8 +314,8 @@ bool FVCTerrainQueryHelper::FindSpawnablePosition(
 	{
 		OutPosition = FVector(Start.X, Start.Y, TerrainHeight);
 		UE_LOG(LogVoxelCharacter, Log,
-			TEXT("FindSpawnablePosition: Position (%.0f, %.0f) is above water at Z=%.0f"),
-			Start.X, Start.Y, TerrainHeight);
+			TEXT("FindSpawnablePosition: Position (%.0f, %.0f) is above water at Z=%.0f, %.0f us"),
+			Start.X, Start.Y, TerrainHeight, ElapsedUs());
 		return true;
 	}
 
@@ -327,8 +331,8 @@ bool FVCTerrainQueryHelper::FindSpawnablePosition(
 	if (FindPlaneSpawnPoint(FVector2D(Start.X, Start.Y), Step, MaxSearchRadius, Bounds, HeightAtF, Water, OutPosition, Ring))
 	{
 		UE_LOG(LogVoxelCharacter, Log,
-			TEXT("FindSpawnablePosition: Found land at (%.0f, %.0f) Z=%.0f, ring %d (%.0f units away)"),
-			OutPosition.X, OutPosition.Y, OutPosition.Z, Ring, Ring * Step);
+			TEXT("FindSpawnablePosition: Found land at (%.0f, %.0f) Z=%.0f, ring %d (%.0f units away), %.0f us"),
+			OutPosition.X, OutPosition.Y, OutPosition.Z, Ring, Ring * Step, ElapsedUs());
 		return true;
 	}
 	// The rest of the world (world modes review WM-MP10; the plane's G36): widening rings to the island's bounds, or a few
@@ -352,15 +356,15 @@ bool FVCTerrainQueryHelper::FindSpawnablePosition(
 			MaxRadius, Bounds, HeightAt, Water, OutPosition, Distance))
 		{
 			UE_LOG(LogVoxelCharacter, Log,
-				TEXT("FindSpawnablePosition: no land within %.0f of (%.0f, %.0f); the nearest land found at (%.0f, %.0f) Z=%.0f, %.0f away."),
-				MaxSearchRadius, Start.X, Start.Y, OutPosition.X, OutPosition.Y, OutPosition.Z, Distance);
+				TEXT("FindSpawnablePosition: no land within %.0f of (%.0f, %.0f); the nearest land found at (%.0f, %.0f) Z=%.0f, %.0f away, %.0f us."),
+				MaxSearchRadius, Start.X, Start.Y, OutPosition.X, OutPosition.Y, OutPosition.Z, Distance, ElapsedUs());
 			return true;
 		}
 	}
 
 	UE_LOG(LogVoxelCharacter, Warning,
-		TEXT("FindSpawnablePosition: No land found within %.0f units of (%.0f, %.0f)%s"),
-		MaxSearchRadius, Start.X, Start.Y, bSearchWholeWorld ? TEXT(", nor in the rest of the world searched") : TEXT(""));
+		TEXT("FindSpawnablePosition: No land found within %.0f units of (%.0f, %.0f)%s, %.0f us"),
+		MaxSearchRadius, Start.X, Start.Y, bSearchWholeWorld ? TEXT(", nor in the rest of the world searched") : TEXT(""), ElapsedUs());
 	return false;
 }
 
