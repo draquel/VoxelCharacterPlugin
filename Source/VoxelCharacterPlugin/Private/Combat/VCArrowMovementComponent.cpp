@@ -5,6 +5,7 @@
 #include "VoxelCharacterPlugin.h"
 #include "VoxelChunkManager.h"
 #include "VoxelCollisionManager.h"
+#include "VoxelWorldConfiguration.h"
 #include "Components/SceneComponent.h"
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
@@ -132,24 +133,90 @@ void UVCArrowMovementComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		WindHeading = Velocity.GetSafeNormal();
 	}
 	RefreshWind(DeltaTime);
+	// The zero vector when there is no UpdatedComponent before the tick: harmless, as it is read only when there is one after
+	const FVector StartLocation = UpdatedComponent ? UpdatedComponent->GetComponentLocation() : FVector::ZeroVector;
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	// A stop (a hit, the arrow sticking) clears UpdatedComponent.
 	if (UpdatedComponent)
 	{
 		if (const UVoxelChunkManager* ChunkManager = UVoxelChunkManager::Find(GetWorld()))
 		{
-			StopInUncookedGround(*ChunkManager);
+			StopInUncookedGround(*ChunkManager, StartLocation);
 		}
 	}
 }
 
-bool UVCArrowMovementComponent::StopInUncookedGround(const UVoxelChunkManager& ChunkManager)
+FVector UVCArrowMovementComponent::FindEntryPoint(TFunctionRef<bool(const FVector&)> IsGround, const FVector& Start, const FVector& End, int32 Bisections)
+{
+	FVector Air = Start;
+	FVector Ground = End;
+	for (int32 Step = 0; Step < Bisections; ++Step)
+	{
+		const FVector Middle = (Air + Ground) * 0.5;
+		(IsGround(Middle) ? Ground : Air) = Middle;
+	}
+	return Air;
+}
+
+bool UVCArrowMovementComponent::StopInUncookedGround(const UVoxelChunkManager& ChunkManager, const FVector& StartLocation)
 {
 	const UVoxelCollisionManager* Collision = ChunkManager.GetCollisionManager();
 	const FVector Location = UpdatedComponent->GetComponentLocation();
 	if (!Collision || Collision->HasCollision(ChunkManager.WorldToChunkCoord(Location)))
 	{
 		return false; // cooked (solid, air or a body): the arrow's own sweep meets what is there
+	}
+	if (ChunkManager.HasGeneratedRelief())
+	{
+		// The relief's ground is not the column's top: an overhang's roof has air under it and a cliff's face stands over
+		// the height. The generated voxel answers along the tick's path, sampled from its start a voxel at a time (at most
+		// MaxPathSamples samples, the last the end; a longer step on a longer path), so a roof or a lip thinner than the
+		// tick's travel is not flown through; the stop is where the path entered the ground (D233).
+		const UVoxelWorldConfiguration* Configuration = ChunkManager.GetConfiguration();
+		const double VoxelSize = Configuration ? FMath::Max(static_cast<double>(Configuration->VoxelSize), 1.0) : 100.0;
+		const double Travel = FVector::Dist(StartLocation, Location);
+		const double Step = FMath::Max(VoxelSize, Travel / MaxPathSamples);
+		const int32 Samples = FMath::Clamp(FMath::CeilToInt32(Travel / Step), 1, MaxPathSamples);
+		// The tick's start is taken to be in air (sampling begins a step after it): an arrow whose tick starts inside
+		// generated ground stops within its first step
+		FVector Air = StartLocation;
+		FVector Ground = FVector::ZeroVector;
+		bool bInGround = false;
+		for (int32 Sample = 1; Sample <= Samples && !bInGround; ++Sample)
+		{
+			const FVector Point = Sample == Samples ? Location : StartLocation + (Location - StartLocation) * (Step * Sample / Travel);
+			if (ChunkManager.IsUnderGeneratedGround(Point))
+			{
+				Ground = Point;
+				bInGround = true;
+			}
+			else
+			{
+				Air = Point;
+			}
+		}
+		if (!bInGround)
+		{
+			return false;
+		}
+		// The entry between the last sample in air and the first in ground
+		const FVector Entry = FindEntryPoint([&ChunkManager](const FVector& Point) { return ChunkManager.IsUnderGeneratedGround(Point); },
+			Air, Ground);
+		const FVector EntryUp = ChunkManager.GetUpVectorAt(Entry);
+		UE_LOG(LogVoxelCharacter, Verbose, TEXT("%s: past the cooked collision and in generated ground at (%.0f, %.0f, %.0f): stops at its entry (%.0f, %.0f, %.0f)"),
+			*GetNameSafe(GetOwner()), Location.X, Location.Y, Location.Z, Entry.X, Entry.Y, Entry.Z);
+		UpdatedComponent->SetWorldLocation(Entry, /*bSweep*/ false, nullptr, ETeleportType::TeleportPhysics);
+		FHitResult EntryHit;
+		EntryHit.bBlockingHit = true;
+		EntryHit.Time = 1.f;
+		EntryHit.TraceStart = StartLocation;
+		EntryHit.TraceEnd = Location;
+		EntryHit.Location = Entry;
+		EntryHit.ImpactPoint = Entry;
+		EntryHit.Normal = EntryUp;
+		EntryHit.ImpactNormal = EntryUp;
+		StopSimulating(EntryHit);
+		return true;
 	}
 	const FVector Surface = ChunkManager.GetGeneratedSurfacePoint(Location);
 	const FVector Up = ChunkManager.GetUpVectorAt(Location);

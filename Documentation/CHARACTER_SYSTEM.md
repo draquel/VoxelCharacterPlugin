@@ -368,7 +368,14 @@ Hold to draw, release to shoot; the server measures the draw, uses the arrow and
   prop; unhit it goes after `FlightLifetime` (10 s). A shooter gone before the hit: the faction it had at the launch
   decides. `UVCArrowMovementComponent` is the engine's projectile movement with gravity replaced on a planet by the pull
   toward the centre from where the arrow is, read every forced 1/60 s substep; below the generated surface in a chunk with
-  no cooked collision it stops at that surface. **The wind** (D83, with WorldWeatherPlugin, `WITH_WORLD_WEATHER`): every
+  no cooked collision it stops at that surface. On a world with VoxelWorlds' 3D relief (`HasGeneratedRelief`) the
+  column's top is not the ground (an overhang's roof has air under it, a cliff's face stands over the height), so there
+  the arrow asks whether the generated voxel is solid (`IsUnderGeneratedGround`) along the tick's path, a voxel a step
+  from its start, at most 16 samples a tick (a longer step on a longer path; only on a relief world), and stops where
+  the path first entered the ground (`UVCArrowMovementComponent::FindEntryPoint`, a bisection between the last sample in
+  air and the first in ground; the terrain variety plan's T2b), so a roof thinner than a tick's travel stops it. Tests
+  `VoxelCharacter.Combat.Arrow.UncookedRelief`, `.ThinRoof`, `.UncookedPlain` and `.EntryPoint`; shots `t2b_arrow_overhang_side.png` and `t2b_arrow_hollow_close.png` in the project's
+  `Documentation/TerrainVariety/`. **The wind** (D83, with WorldWeatherPlugin, `WITH_WORLD_WEATHER`): every
   `WindSampleInterval` (0.1 s) the arrow reads the weather's wind where it is times the exposure there (none under
   shelter); across its launch heading in the local horizontal its speed takes the cross wind's at `WindResponse` (0.4)
   a second, so it drifts downwind and never faster than the wind, while a head or tail wind and the vertical are left

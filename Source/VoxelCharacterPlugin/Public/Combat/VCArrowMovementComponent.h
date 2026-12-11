@@ -19,7 +19,10 @@ class UVoxelChunkManager;
  * Past the voxel world's cooked collision (UVoxelCollisionManager::HasCollision is false for the arrow's chunk) the
  * terrain cannot stop it: an arrow that goes below the generated surface there stops at that surface, as if it had hit
  * it (OnProjectileStop with a hit on no actor), instead of falling on through the ground. Arcs through open air beyond
- * the collision keep flying.
+ * the collision keep flying. On a world whose generated ground reads the 3D relief (UVoxelChunkManager::HasGeneratedRelief:
+ * overhangs, cliffs, hollows) the ground is the generated voxel, not the column's top: the arrow stops where its tick's
+ * path first enters generated ground (sampled a voxel at a time, then FindEntryPoint), so it ends at a cliff's face or a
+ * roof thinner than its travel and flies on through a hollow (D233).
  *
  * The wind (D83, with WorldWeatherPlugin): the weather's wind where the arrow is, times its exposure (none under shelter).
  * The arrow's motion across its launch heading, in the local horizontal, takes the cross wind's at WindResponse a second
@@ -70,6 +73,18 @@ public:
 	static bool IsBelowSurface(const FVector& Location, const FVector& SurfacePoint, const FVector& Up);
 
 	/**
+	 * Pure: where a path first reads as ground, by bisection: the last point in air of a path from a point in air to a
+	 * point in ground. The path's interval is halved Bisections times, each time keeping the half that still holds the
+	 * change from air to ground, so the answer is within the path's length over 2^Bisections of an entry point.
+	 * @param IsGround Whether a point is in ground
+	 * @param Start The path's start (taken to be in air; returned if no half-step finds air)
+	 * @param End The path's end (taken to be in ground)
+	 * @param Bisections How many times the interval is halved (4 puts the answer within a sixteenth of the path)
+	 * @return The last point found in air, on the path
+	 */
+	static FVector FindEntryPoint(TFunctionRef<bool(const FVector&)> IsGround, const FVector& Start, const FVector& End, int32 Bisections = 4);
+
+	/**
 	 * Pure: the wind's acceleration on an arrow. Across the arrow's heading in the local horizontal, the arrow's speed
 	 * relaxes toward the cross wind's at Response a second; along the heading and along Up nothing changes.
 	 * @param Velocity The arrow's velocity (uu/s)
@@ -106,11 +121,19 @@ private:
 	void RefreshWorldBounds();
 
 	/**
-	 * Past the cooked collision and below the generated surface: stops the arrow at that surface.
+	 * Past the cooked collision and in generated ground: stops the arrow. On a world that reads the 3D relief it samples
+	 * the tick's path with IsUnderGeneratedGround a voxel at a time from its start (at most MaxPathSamples samples, a
+	 * longer step on a longer path) and stops at the entry point between the last sample in air and the first in ground
+	 * (FindEntryPoint; game thread, the movement's own tick, on the server and on every client alike); elsewhere at the
+	 * surface under it, once it is below it.
 	 * @param ChunkManager The voxel world's chunk manager
+	 * @param StartLocation Where the arrow was at the start of this tick
 	 * @return True when it stopped
 	 */
-	bool StopInUncookedGround(const UVoxelChunkManager& ChunkManager);
+	bool StopInUncookedGround(const UVoxelChunkManager& ChunkManager, const FVector& StartLocation);
+
+	/** The most ground queries StopInUncookedGround makes along a tick's path on a relief world, before its bisection */
+	static constexpr int32 MaxPathSamples = 16;
 
 	/** Reads the weather's wind at the arrow every WindSampleInterval (WITH_WORLD_WEATHER; zero otherwise). */
 	void RefreshWind(float DeltaTime);
