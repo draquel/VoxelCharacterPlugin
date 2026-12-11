@@ -21,7 +21,8 @@ class UVoxelChunkManager;
  * it (OnProjectileStop with a hit on no actor), instead of falling on through the ground. Arcs through open air beyond
  * the collision keep flying. On a world whose generated ground reads the 3D relief (UVoxelChunkManager::HasGeneratedRelief:
  * overhangs, cliffs, hollows) the ground is the generated voxel, not the column's top: the arrow stops where its tick's
- * path enters generated ground (FindEntryPoint), so it ends at a cliff's face and flies on through a hollow (D233).
+ * path first enters generated ground (sampled a voxel at a time, then FindEntryPoint), so it ends at a cliff's face or a
+ * roof thinner than its travel and flies on through a hollow (D233).
  *
  * The wind (D83, with WorldWeatherPlugin): the weather's wind where the arrow is, times its exposure (none under shelter).
  * The arrow's motion across its launch heading, in the local horizontal, takes the cross wind's at WindResponse a second
@@ -120,14 +121,19 @@ private:
 	void RefreshWorldBounds();
 
 	/**
-	 * Past the cooked collision and in generated ground: stops the arrow. On a world that reads the 3D relief it stops at
-	 * the entry point of the tick's path (FindEntryPoint of IsUnderGeneratedGround; game thread, the movement's own tick,
-	 * on the server and on every client alike); elsewhere at the surface under it, once it is below it.
+	 * Past the cooked collision and in generated ground: stops the arrow. On a world that reads the 3D relief it samples
+	 * the tick's path with IsUnderGeneratedGround a voxel at a time from its start (at most MaxPathSamples samples, a
+	 * longer step on a longer path) and stops at the entry point between the last sample in air and the first in ground
+	 * (FindEntryPoint; game thread, the movement's own tick, on the server and on every client alike); elsewhere at the
+	 * surface under it, once it is below it.
 	 * @param ChunkManager The voxel world's chunk manager
 	 * @param StartLocation Where the arrow was at the start of this tick
 	 * @return True when it stopped
 	 */
 	bool StopInUncookedGround(const UVoxelChunkManager& ChunkManager, const FVector& StartLocation);
+
+	/** The most ground queries StopInUncookedGround makes along a tick's path on a relief world, before its bisection */
+	static constexpr int32 MaxPathSamples = 16;
 
 	/** Reads the weather's wind at the arrow every WindSampleInterval (WITH_WORLD_WEATHER; zero otherwise). */
 	void RefreshWind(float DeltaTime);

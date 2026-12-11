@@ -5,6 +5,7 @@
 #include "VoxelCharacterPlugin.h"
 #include "VoxelChunkManager.h"
 #include "VoxelCollisionManager.h"
+#include "VoxelWorldConfiguration.h"
 #include "Components/SceneComponent.h"
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
@@ -168,15 +169,39 @@ bool UVCArrowMovementComponent::StopInUncookedGround(const UVoxelChunkManager& C
 	if (ChunkManager.HasGeneratedRelief())
 	{
 		// The relief's ground is not the column's top: an overhang's roof has air under it and a cliff's face stands over
-		// the height. The generated voxel at the arrow answers, and the stop is where the tick's path entered it (D233).
-		if (!ChunkManager.IsUnderGeneratedGround(Location))
+		// the height. The generated voxel answers along the tick's path, sampled from its start a voxel at a time (at most
+		// MaxPathSamples samples, the last the end; a longer step on a longer path), so a roof or a lip thinner than the
+		// tick's travel is not flown through; the stop is where the path entered the ground (D233).
+		const UVoxelWorldConfiguration* Configuration = ChunkManager.GetConfiguration();
+		const double VoxelSize = Configuration ? FMath::Max(static_cast<double>(Configuration->VoxelSize), 1.0) : 100.0;
+		const double Travel = FVector::Dist(StartLocation, Location);
+		const double Step = FMath::Max(VoxelSize, Travel / MaxPathSamples);
+		const int32 Samples = FMath::Clamp(FMath::CeilToInt32(Travel / Step), 1, MaxPathSamples);
+		// The tick's start is taken to be in air (sampling begins a step after it): an arrow whose tick starts inside
+		// generated ground stops within its first step
+		FVector Air = StartLocation;
+		FVector Ground = FVector::ZeroVector;
+		bool bInGround = false;
+		for (int32 Sample = 1; Sample <= Samples && !bInGround; ++Sample)
+		{
+			const FVector Point = Sample == Samples ? Location : StartLocation + (Location - StartLocation) * (Step * Sample / Travel);
+			if (ChunkManager.IsUnderGeneratedGround(Point))
+			{
+				Ground = Point;
+				bInGround = true;
+			}
+			else
+			{
+				Air = Point;
+			}
+		}
+		if (!bInGround)
 		{
 			return false;
 		}
-		// FindEntryPoint takes the tick's start to be in air: an arrow whose tick starts inside generated ground stops at
-		// its start
+		// The entry between the last sample in air and the first in ground
 		const FVector Entry = FindEntryPoint([&ChunkManager](const FVector& Point) { return ChunkManager.IsUnderGeneratedGround(Point); },
-			StartLocation, Location);
+			Air, Ground);
 		const FVector EntryUp = ChunkManager.GetUpVectorAt(Entry);
 		UE_LOG(LogVoxelCharacter, Verbose, TEXT("%s: past the cooked collision and in generated ground at (%.0f, %.0f, %.0f): stops at its entry (%.0f, %.0f, %.0f)"),
 			*GetNameSafe(GetOwner()), Location.X, Location.Y, Location.Z, Entry.X, Entry.Y, Entry.Z);

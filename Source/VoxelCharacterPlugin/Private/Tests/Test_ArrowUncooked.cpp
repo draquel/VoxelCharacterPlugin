@@ -29,6 +29,10 @@
 //   of the entry, the tick's start on the path); an arrow flown down a hollow the relief carved under the height flies on;
 //   with voxel.Relief.ReadersOnHeight at 1 (restored on every exit path) the same arrows act as before the relief rule:
 //   the knoll's arrow is not stopped (it is over the height), the hollow's stops at the height.
+// - VoxelCharacter.Combat.Arrow.ThinRoof: on the same relief world, a horizontal path of 800 uu (16 voxels) found by
+//   search that enters a knoll's crest and leaves it again before its end, both ends in air: the arrow flown along it in
+//   one tick stops, in air, within a voxel of the path's first entry (the path is sampled a voxel at a time, so ground
+//   thinner than the tick's travel is not flown through).
 // - VoxelCharacter.Combat.Arrow.UncookedPlain: on a plane with no relief the arrow that goes below the surface stops at
 //   GetGeneratedSurfacePoint, bit for bit, as it did before the relief rule.
 // No test covered StopInUncookedGround before these.
@@ -159,6 +163,74 @@ namespace VCArrowUncookedTest
 		}
 		return Out;
 	}
+
+	/** A tick's path that starts and ends in air and crosses generated ground between, and its first entry */
+	struct FThinPath
+	{
+		FVector Start = FVector::ZeroVector;
+		FVector End = FVector::ZeroVector;
+		FVector Entry = FVector::ZeroVector;
+		bool bFound = false;
+		FString Where;
+	};
+
+	/**
+	 * Searches the columns of a 100 uu grid over 6,000 uu for a horizontal path of 800 uu centred on a point 25 to 150 uu
+	 * under the column's relief top, along which (64 samples) the generated ground is entered once and left once, over a
+	 * run of 100 uu or more, with both ends in air: a knoll's crest thinner than the path. The entry is found by 30
+	 * bisections between the last sample in air and the first in ground.
+	 */
+	FThinPath FindThinPath(const UVoxelChunkManager& Manager)
+	{
+		FThinPath Out;
+		constexpr int32 Samples = 64;
+		for (int32 J = -30; J <= 30 && !Out.bFound; ++J)
+		{
+			for (int32 I = -30; I <= 30 && !Out.bFound; ++I)
+			{
+				const double X = I * 100.0;
+				const double Y = J * 100.0;
+				const FVoxelReliefTop Top = Manager.GetGeneratedReliefTop(X, Y);
+				if (Top.Amplitude <= 0.0f)
+				{
+					continue;
+				}
+				for (double Depth = 25.0; Depth <= 150.0 && !Out.bFound; Depth += 25.0)
+				{
+					const FVector P(X, Y, Top.Z - Depth);
+					for (int32 Dir = 0; Dir < 8 && !Out.bFound; ++Dir)
+					{
+						const FVector Heading(FMath::Cos(Dir * UE_PI / 4.0), FMath::Sin(Dir * UE_PI / 4.0), 0.0);
+						const FVector A = P - Heading * 400.0;
+						const FVector B = P + Heading * 400.0;
+						bool bPrevious = false;
+						int32 Changes = 0, GroundSamples = 0, FirstGround = INDEX_NONE;
+						for (int32 Sample = 0; Sample <= Samples; ++Sample)
+						{
+							const bool bUnder = Manager.IsUnderGeneratedGround(FMath::Lerp(A, B, Sample / static_cast<double>(Samples)));
+							Changes += (Sample > 0 && bUnder != bPrevious) ? 1 : 0;
+							GroundSamples += bUnder ? 1 : 0;
+							FirstGround = (bUnder && FirstGround == INDEX_NONE) ? Sample : FirstGround;
+							bPrevious = bUnder;
+						}
+						const bool bStartAir = !Manager.IsUnderGeneratedGround(A);
+						if (Changes == 2 && bStartAir && !bPrevious && GroundSamples * 800.0 / Samples >= 100.0 && FirstGround > 0)
+						{
+							const auto Ground = [&Manager](const FVector& Point) { return Manager.IsUnderGeneratedGround(Point); };
+							Out.Start = A;
+							Out.End = B;
+							Out.Entry = UVCArrowMovementComponent::FindEntryPoint(Ground, FMath::Lerp(A, B, (FirstGround - 1) / static_cast<double>(Samples)),
+								FMath::Lerp(A, B, FirstGround / static_cast<double>(Samples)), 30);
+							Out.bFound = true;
+							Out.Where = FString::Printf(TEXT("column (%.0f, %.0f): height %.1f, top %.1f, path from %s to %s, %d of %d samples in ground"),
+								X, Y, Top.Height, Top.Z, *A.ToCompactString(), *B.ToCompactString(), GroundSamples, Samples + 1);
+						}
+					}
+				}
+			}
+		}
+		return Out;
+	}
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCArrowUncooked_EntryPoint, "VoxelCharacter.Combat.Arrow.EntryPoint", VC_ARROWUNCOOKED_FLAGS)
@@ -266,7 +338,49 @@ bool FVCArrowUncooked_Relief::RunTest(const FString& Parameters)
 	return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCArrowUncooked_Plain, "VoxelCharacter.Combat.Arrow.UncookedPlain", VC_ARROWUNCOOKED_FLAGS)
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCArrowUncooked_ThinRoof, "VoxelCharacter.Combat.Arrow.ThinRoof", VC_ARROWUNCOOKED_FLAGS)
+bool FVCArrowUncooked_ThinRoof::RunTest(const FString& Parameters)
+{
+	using namespace VCArrowUncookedTest;
+
+	VoxelTesting::FScopedCVar Reading(ReadersOnHeightCVar, 0);
+	VoxelTesting::FTestChunkWorld W;
+	W.Create(TEXT("VCArrowUncookedThinRoof"), /*bInitializeActorsForPlay=*/true);
+	ConfigurePlane(W, /*bRelief=*/true);
+	W.StartManager();
+	UVoxelChunkManager& Manager = *W.Manager;
+	if (!TestTrue(TEXT("the generated rung reads the relief"), Manager.HasGeneratedRelief())
+		|| !TestNotNull(TEXT("a collision manager"), Manager.GetCollisionManager()))
+	{
+		return false;
+	}
+	const double VoxelSize = W.Config->VoxelSize;
+	const FThinPath Path = FindThinPath(Manager);
+	AddInfo(FString::Printf(TEXT("relief amplitude 300, wavelength 1000, 2 octaves, no mask, no slope weight, voxels of %.0f; searched the 100 uu grid over +-3,000: found %d (%s); first entry %s"),
+		VoxelSize, Path.bFound ? 1 : 0, *Path.Where, *Path.Entry.ToCompactString()));
+	if (!TestTrue(TEXT("found a path through a crest with both ends in air"), Path.bFound))
+	{
+		return false;
+	}
+	TestFalse(TEXT("no collision is cooked at the path's end"), Manager.GetCollisionManager()->HasCollision(Manager.WorldToChunkCoord(Path.End)));
+
+	AVCArrowProjectile* Arrow = SpawnArrowMoving(W.World, Path.Start, Path.End - Path.Start);
+	if (!TestNotNull(TEXT("the arrow spawns"), Arrow))
+	{
+		return false;
+	}
+	const bool bFlying = TickOnce(Arrow);
+	const FVector Stop = Arrow->GetActorLocation();
+	TestFalse(FString::Printf(TEXT("the arrow through the crest stops, though its tick ends in air (at %s)"), *Stop.ToCompactString()), bFlying);
+	TestFalse(FString::Printf(TEXT("it stops in air at %s"), *Stop.ToCompactString()), Manager.IsUnderGeneratedGround(Stop));
+	TestTrue(FString::Printf(TEXT("it stops within a voxel of the path's first entry: %.1f from %s"), FVector::Dist(Stop, Path.Entry), *Path.Entry.ToCompactString()),
+		FVector::Dist(Stop, Path.Entry) <= VoxelSize);
+	Arrow->Destroy();
+	W.Stop();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCArrowUncooked_Plain,"VoxelCharacter.Combat.Arrow.UncookedPlain", VC_ARROWUNCOOKED_FLAGS)
 bool FVCArrowUncooked_Plain::RunTest(const FString& Parameters)
 {
 	using namespace VCArrowUncookedTest;
