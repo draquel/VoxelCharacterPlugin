@@ -132,24 +132,63 @@ void UVCArrowMovementComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 		WindHeading = Velocity.GetSafeNormal();
 	}
 	RefreshWind(DeltaTime);
+	const FVector StartLocation = UpdatedComponent ? UpdatedComponent->GetComponentLocation() : FVector::ZeroVector;
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	// A stop (a hit, the arrow sticking) clears UpdatedComponent.
 	if (UpdatedComponent)
 	{
 		if (const UVoxelChunkManager* ChunkManager = UVoxelChunkManager::Find(GetWorld()))
 		{
-			StopInUncookedGround(*ChunkManager);
+			StopInUncookedGround(*ChunkManager, StartLocation);
 		}
 	}
 }
 
-bool UVCArrowMovementComponent::StopInUncookedGround(const UVoxelChunkManager& ChunkManager)
+FVector UVCArrowMovementComponent::FindEntryPoint(TFunctionRef<bool(const FVector&)> IsGround, const FVector& Start, const FVector& End, int32 Bisections)
+{
+	FVector Air = Start;
+	FVector Ground = End;
+	for (int32 Step = 0; Step < Bisections; ++Step)
+	{
+		const FVector Middle = (Air + Ground) * 0.5;
+		(IsGround(Middle) ? Ground : Air) = Middle;
+	}
+	return Air;
+}
+
+bool UVCArrowMovementComponent::StopInUncookedGround(const UVoxelChunkManager& ChunkManager, const FVector& StartLocation)
 {
 	const UVoxelCollisionManager* Collision = ChunkManager.GetCollisionManager();
 	const FVector Location = UpdatedComponent->GetComponentLocation();
 	if (!Collision || Collision->HasCollision(ChunkManager.WorldToChunkCoord(Location)))
 	{
 		return false; // cooked (solid, air or a body): the arrow's own sweep meets what is there
+	}
+	if (ChunkManager.HasGeneratedRelief())
+	{
+		// The relief's ground is not the column's top: an overhang's roof has air under it and a cliff's face stands over
+		// the height. The generated voxel at the arrow answers, and the stop is where the tick's path entered it (D233).
+		if (!ChunkManager.IsUnderGeneratedGround(Location))
+		{
+			return false;
+		}
+		const FVector Entry = FindEntryPoint([&ChunkManager](const FVector& Point) { return ChunkManager.IsUnderGeneratedGround(Point); },
+			StartLocation, Location);
+		const FVector EntryUp = ChunkManager.GetUpVectorAt(Entry);
+		UE_LOG(LogVoxelCharacter, Verbose, TEXT("%s: past the cooked collision and in generated ground at (%.0f, %.0f, %.0f): stops at its entry (%.0f, %.0f, %.0f)"),
+			*GetNameSafe(GetOwner()), Location.X, Location.Y, Location.Z, Entry.X, Entry.Y, Entry.Z);
+		UpdatedComponent->SetWorldLocation(Entry, /*bSweep*/ false, nullptr, ETeleportType::TeleportPhysics);
+		FHitResult EntryHit;
+		EntryHit.bBlockingHit = true;
+		EntryHit.Time = 1.f;
+		EntryHit.TraceStart = StartLocation;
+		EntryHit.TraceEnd = Location;
+		EntryHit.Location = Entry;
+		EntryHit.ImpactPoint = Entry;
+		EntryHit.Normal = EntryUp;
+		EntryHit.ImpactNormal = EntryUp;
+		StopSimulating(EntryHit);
+		return true;
 	}
 	const FVector Surface = ChunkManager.GetGeneratedSurfacePoint(Location);
 	const FVector Up = ChunkManager.GetUpVectorAt(Location);
