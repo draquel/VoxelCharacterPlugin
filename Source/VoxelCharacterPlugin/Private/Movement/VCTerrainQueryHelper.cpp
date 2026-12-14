@@ -107,8 +107,16 @@ bool FVCTerrainQueryHelper::IsPositionUnderwater(const UWorld* World, const FVec
 	const FVoxelData VoxelAtLocation = ChunkMgr->GetVoxelAt(Location);
 	if (VoxelAtLocation.HasWaterFlag())
 	{
-		// The depth under the body over the position: the sea, a lake or a river reach (the chunk manager's point gather).
-		OutWaterDepth = FMath::Max(0.0, ChunkMgr->GetWaterDepth(Location));
+		// The body over the position and the depth under it: the sea, a lake or a river reach (the chunk manager's point
+		// gather). A steep stretch of a reach (a brook down a ravine's wall, FVoxelWaterSample::bSteep, D238) is no water
+		// to swim in: the swimmer leaves it as it would dry ground.
+		FVoxelWaterSample Over;
+		ChunkMgr->SampleWater(Location, Over);
+		if (Over.bSteep)
+		{
+			return false;
+		}
+		OutWaterDepth = FMath::Max(0.0, Over.Depth);
 		return true;
 	}
 
@@ -130,6 +138,12 @@ bool FVCTerrainQueryHelper::SampleWaterSurface(const UWorld* World, const FVecto
 
 	OutSample.Depth = Over.Depth;
 	OutSample.Up = Over.SurfaceNormal;
+	if (Over.bSteep)
+	{
+		// A steep stretch of a reach (a brook down a ravine's wall, D238) lifts nothing and is no surface to stand a view
+		// or an effect at: not water.
+		return true;
+	}
 	if (OutSample.Depth > 0.0)
 	{
 		// Under the water's level: water where the voxel says so (not in rock, not in a dry cave).

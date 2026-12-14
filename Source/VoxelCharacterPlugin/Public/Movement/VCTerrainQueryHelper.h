@@ -54,7 +54,8 @@ public:
 	/**
 	 * Check if a world position is underwater: in a water-flagged voxel, edits included (a flooded dig is water, G86), with
 	 * its depth below the water's surface over it (UVoxelChunkManager::GetWaterLevels: the sea's plane, or its sphere on
-	 * a planet, SP-E1).
+	 * a planet, SP-E1). A steep stretch of a river reach (FVoxelWaterSample::bSteep: a brook down a ravine's wall, D238)
+	 * is not water here: nothing swims in it.
 	 *
 	 * @param World World context
 	 * @param Location World-space position
@@ -69,7 +70,8 @@ public:
 	 * sea level is not water; a flooded dig is, G86). Up to ReachAbove over the surface it is the voxel just under the
 	 * surface below the position, so a camera or a splash a little above the water still knows it is over water: the
 	 * voxel that holds the water line is flagged top to bottom, and the flag alone would call a point above the line
-	 * under water.
+	 * under water. A steep stretch of a river reach (FVoxelWaterSample::bSteep, D238) is not water at any depth: it
+	 * lifts no item and no body.
 	 *
 	 * @param World World context
 	 * @param Location World-space position

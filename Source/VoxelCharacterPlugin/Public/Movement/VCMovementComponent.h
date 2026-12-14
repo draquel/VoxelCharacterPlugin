@@ -406,7 +406,7 @@ public:
 	/**
 	 * The current that carries a swimmer at a position: the flow of the river reach over it (the voxel world's sample
 	 * of the water there, UVoxelChunkManager::SampleWater) times WaterCurrentFactor. Zero in a lake, in the sea, over
-	 * dry ground, further above the river's surface than the capsule's half height, and in a world with no lake and no
+	 * dry ground, on a steep stretch of a reach (ComputeSwimCurrent), further above the river's surface than the capsule's half height, and in a world with no lake and no
 	 * river. The one function the client's prediction and the server's simulation of a swim move both call (D-CR16).
 	 * @param Location The pawn's location
 	 * @return The current, world units a second
@@ -416,7 +416,8 @@ public:
 
 	/**
 	 * Pure: the current a sample of the water gives a swimmer. A river reach's flow times the factor where the position
-	 * is under the reach's surface or no more than ReachAbove over it; zero for a lake, the sea and no water.
+	 * is under the reach's surface or no more than ReachAbove over it; zero for a lake, the sea, no water and a steep
+	 * stretch of a reach (FVoxelWaterSample::bSteep: a brook down a ravine's wall, D238).
 	 * @param Water The water over the position (FVoxelWaterLevels::Sample)
 	 * @param Factor WaterCurrentFactor
 	 * @param ReachAbove How far over the surface the position may be and still be carried (the capsule's half height)
