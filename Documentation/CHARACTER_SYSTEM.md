@@ -560,6 +560,18 @@ re-mesh).
   is carried: a wading pawn is not, a floating item rests over the column it was dropped in, and a dead body is held
   to the column it met the water in. A copy of another player's pawn follows the positions the server sends; its
   velocity is the swimmer's own, without the river's.
+- **A steep stretch** (the terrain variety plan's T4c, D238). Where a brook comes down a ravine's wall its surface
+  falls as a sheet, and the voxel world's sample there is steep (`FVoxelWaterSample::bSteep`: a reach made with the
+  steep mark whose surface falls more steeply than `FVoxelWaterReach::SteepSlope`; `WATER_SYSTEM.md`, "Brooks at a
+  ravine"). The game layer takes it for no water: `FVCTerrainQueryHelper::IsPositionUnderwater` answers no, so a swimmer
+  that comes to it stops swimming and walks or falls as on dry ground; `ComputeSwimCurrent` gives it no current; and
+  `SampleWaterSurface` answers a sample with no water, so it lifts no item and no body (the water effects still play an
+  exit splash at the lip). Every other
+  water is as before. On the plan's T4 candidate the swimmer coming down a ravine brook stops at the lip and walks off
+  under its input, and an item dropped there rests on the water above the rim or on the rock below (the plan's section
+  9). Tests `VoxelCharacter.Water.Steep.Rule` (the pure rule) and `.Plane` (a streamed plane with a reach falling 0.5 a
+  unit and one falling 2: under water, swimming, the current and the framework's sample in the gentle one, none of them
+  in the steep one, and an item floating in the first alone).
 - **Sprint and crouch.** `SetSprinting` (a saved-move flag, so clients predict it) spends stamina; regeneration waits
   `StaminaRegenDelay`. With the gait table on (players) the sprint row sets the speed; with it off (NPCs) the sprint is
   the walk times `SprintSpeedMultiplier`. Crouch is a slow walk. `SetWalking` (a third saved-move flag) asks for the walk
