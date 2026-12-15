@@ -166,10 +166,12 @@ bool UVCArrowMovementComponent::StopInUncookedGround(const UVoxelChunkManager& C
 	{
 		return false; // cooked (solid, air or a body): the arrow's own sweep meets what is there
 	}
-	if (ChunkManager.HasGeneratedRelief())
+	if (ChunkManager.HasGeneratedRelief() || ChunkManager.GetCaveEntrances().IsValid())
 	{
 		// The relief's ground is not the column's top: an overhang's roof has air under it and a cliff's face stands over
-		// the height. The generated voxel answers along the tick's path, sampled from its start a voxel at a time (at most
+		// the height. Nor is it on a world with cave entrances: a tunnel's mouth is air under the generated height, as an
+		// overhang's hollow is (IsUnderGeneratedGround reads the tunnels whose cells are stored). On either world the
+		// generated voxel answers along the tick's path, sampled from its start a voxel at a time (at most
 		// MaxPathSamples samples, the last the end; a longer step on a longer path), so a roof or a lip thinner than the
 		// tick's travel is not flown through; the stop is where the path entered the ground (D233).
 		const UVoxelWorldConfiguration* Configuration = ChunkManager.GetConfiguration();

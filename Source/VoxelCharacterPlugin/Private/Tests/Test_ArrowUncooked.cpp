@@ -9,6 +9,8 @@
 #include "HAL/IConsoleManager.h"
 #include "Testing/VoxelTestChunkWorld.h"
 #include "Testing/VoxelTestScopedCVar.h"
+#include "VoxelCaveConfiguration.h"
+#include "VoxelCaveEntrances.h"
 #include "VoxelChunkManager.h"
 #include "VoxelCollisionManager.h"
 #include "VoxelRelief3D.h"
@@ -35,6 +37,15 @@
 //   thinner than the tick's travel is not flown through).
 // - VoxelCharacter.Combat.Arrow.UncookedPlain: on a plane with no relief the arrow that goes below the surface stops at
 //   GetGeneratedSurfacePoint, bit for bit, as it did before the relief rule.
+// - VoxelCharacter.Combat.Arrow.UncookedCaveEntrance: on the same plain plane with caves on (the cave configuration's
+//   default layers) and cave entrances on (cells of 5,000, probability 0.25, a descent of 45 degrees, tunnels of at most
+//   3,000), no relief and no collision cooked, over the sites ListCaveEntrances gives in 80 by 80 km about the origin
+//   (each site's cells stored by EnsureCaveEntranceCells): an arrow flown one tick from the air over a mouth to a point
+//   on the tube's axis in its first segment (under the generated height, air by IsUnderGeneratedGround) flies on; an arrow
+//   flown from that point into the rock beside the tube (R + 3V from the axis) stops on its path within 2V of the field's
+//   entry; on open ground more than MaxLength + 2,000 from every mouth an arrow down through the surface stops within 2V
+//   of the generated height; and on the same world with the entrances off the arrow into the mouth stops at the height.
+//   Vacuous under 5 sites checked for each of the mouth, the wall and the open ground.
 // No test covered StopInUncookedGround before these.
 // ---------------------------------------------------------------------------
 
@@ -66,6 +77,27 @@ namespace VCArrowUncookedTest
 			S.bSuppressUnderSea = false;
 			W.Config->TerrainShapeConfiguration = Asset;
 		}
+	}
+
+	/**
+	 * The plain plane (no relief) with caves on, the cave configuration's default layers, and cave entrances on or off:
+	 * cells of 5,000, probability 0.25, a descent of 45 degrees, tunnels of at most 3,000 (the other settings their defaults)
+	 */
+	void ConfigureCaveEntrancePlane(VoxelTesting::FTestChunkWorld& W, bool bEntrances)
+	{
+		ConfigurePlane(W, /*bRelief=*/false);
+		UVoxelCaveConfiguration* Caves = NewObject<UVoxelCaveConfiguration>(W.Config);
+		Caves->bEnableCaves = true;
+		Caves->BiomeOverrides.Empty();
+		Caves->UnderwaterMinDepth = 0.0f;
+		Caves->Entrances = FVoxelCaveEntranceSettings();
+		Caves->Entrances.bEnableEntrances = bEntrances;
+		Caves->Entrances.CellSize = 5000.0f;
+		Caves->Entrances.Probability = 0.25f;
+		Caves->Entrances.DescentAngle = 45.0f;
+		Caves->Entrances.MaxLength = 3000.0f;
+		W.Config->bEnableCaves = true;
+		W.Config->CaveConfiguration = Caves;
 	}
 
 	/** Spawns an arrow at a point with a velocity that takes it Delta in one substep (a tick of ArrowStep) */
@@ -418,6 +450,213 @@ bool FVCArrowUncooked_Plain::RunTest(const FString& Parameters)
 	AddInfo(FString::Printf(TEXT("%d arrows down through the surface: %d stopped, %d at GetGeneratedSurfacePoint bit for bit"), Flown, Stopped, AtSurface));
 	TestEqual(TEXT("every arrow below the surface stops"), Stopped, Flown);
 	TestEqual(TEXT("every one stops at GetGeneratedSurfacePoint, bit for bit"), AtSurface, Flown);
+	W.Stop();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCArrowUncooked_CaveEntrance, "VoxelCharacter.Combat.Arrow.UncookedCaveEntrance", VC_ARROWUNCOOKED_FLAGS)
+bool FVCArrowUncooked_CaveEntrance::RunTest(const FString& Parameters)
+{
+	using namespace VCArrowUncookedTest;
+
+	VoxelTesting::FTestChunkWorld W;
+	W.Create(TEXT("VCArrowUncookedCaveEntrance"), /*bInitializeActorsForPlay=*/true);
+	ConfigureCaveEntrancePlane(W, /*bEntrances=*/true);
+	W.StartManager();
+	// The control: the same world with the entrances off
+	VoxelTesting::FTestChunkWorld Off;
+	Off.Create(TEXT("VCArrowUncookedCaveEntranceOff"), /*bInitializeActorsForPlay=*/true);
+	ConfigureCaveEntrancePlane(Off, /*bEntrances=*/false);
+	Off.StartManager();
+	UVoxelChunkManager& Manager = *W.Manager;
+	UVoxelChunkManager& OffManager = *Off.Manager;
+	const TSharedPtr<const FVoxelCaveEntrances> Store = Manager.GetCaveEntrances();
+	if (!TestFalse(TEXT("no relief on the plain plane"), Manager.HasGeneratedRelief())
+		|| !TestTrue(TEXT("the world has a cave entrances store"), Store.IsValid())
+		|| !TestFalse(TEXT("the control world has none"), OffManager.GetCaveEntrances().IsValid())
+		|| !TestNotNull(TEXT("a collision manager"), Manager.GetCollisionManager())
+		|| !TestNotNull(TEXT("the control's collision manager"), OffManager.GetCollisionManager()))
+	{
+		return false;
+	}
+	const UVoxelCollisionManager& Collision = *Manager.GetCollisionManager();
+	const FVoxelCaveEntranceSettings& Settings = Store->GetSettings();
+	const double V = W.Config->VoxelSize;
+	const double R = 0.5 * Settings.Width;
+	const FBox2D Window(FVector2D(-40000.0), FVector2D(40000.0));
+	TArray<FVoxelCaveEntranceSite> Sites;
+	Manager.ListCaveEntrances(Window, Sites);
+	const auto Ground = [&Manager](const FVector& P) { return Manager.IsUnderGeneratedGround(P); };
+
+	int32 Cooked = 0;
+	int32 MouthChecked = 0, MouthSkipped = 0, MouthStopped = 0;
+	int32 ControlStopped = 0, ControlAtHeight = 0;
+	int32 WallChecked = 0, WallSkipped = 0, WallFlew = 0, WallFar = 0;
+	for (const FVoxelCaveEntranceSite& Site : Sites)
+	{
+		if (Site.Points.Num() < 2)
+		{
+			++MouthSkipped;
+			continue;
+		}
+		// The tube's cells are stored where its points are read
+		Manager.EnsureCaveEntranceCells(Site.Bounds.ExpandBy(R + 2.0 * V));
+		// A point on the axis in the first segment, under the generated height and in the tube's air; the start in the
+		// air over the mouth
+		const FVector Axis = FMath::Lerp(Site.Points[0], Site.Points[1], 0.9);
+		const FVector Start = Site.Points[0] + FVector(0.0, 0.0, R);
+		if (Axis.Z >= Manager.GetGeneratedSurfacePoint(Axis).Z || Ground(Axis)
+			|| Start.Z <= Manager.GetGeneratedSurfacePoint(Start).Z || Ground(Start))
+		{
+			++MouthSkipped;
+			continue;
+		}
+		Cooked += Collision.HasCollision(Manager.WorldToChunkCoord(Axis)) ? 1 : 0;
+
+		// ---- Into the mouth: the arrow flies on
+		++MouthChecked;
+		{
+			AVCArrowProjectile* Arrow = SpawnArrowMoving(W.World, Start, Axis - Start);
+			if (!TestNotNull(TEXT("the mouth's arrow spawns"), Arrow))
+			{
+				return false;
+			}
+			if (!TickOnce(Arrow))
+			{
+				if (++MouthStopped <= 10)
+				{
+					AddError(FString::Printf(TEXT("cell (%d, %d): the arrow from %s into the mouth to %s on the tube's axis stopped at %s"),
+						Site.Cell.X, Site.Cell.Y, *Start.ToCompactString(), *Axis.ToCompactString(), *Arrow->GetActorLocation().ToCompactString()));
+				}
+			}
+			Arrow->Destroy();
+		}
+
+		// ---- The control: with the entrances off the same arrow stops at the height
+		{
+			AVCArrowProjectile* Arrow = SpawnArrowMoving(Off.World, Start, Axis - Start);
+			if (!TestNotNull(TEXT("the control's arrow spawns"), Arrow))
+			{
+				return false;
+			}
+			const bool bFlying = TickOnce(Arrow);
+			const FVector Stop = Arrow->GetActorLocation();
+			ControlStopped += bFlying ? 0 : 1;
+			ControlAtHeight += (!bFlying && Stop.Z == OffManager.GetGeneratedSurfacePoint(Stop).Z) ? 1 : 0;
+			Arrow->Destroy();
+		}
+
+		// ---- Into the wall: from the axis point across the tube into the rock R + 3V out
+		const FVector Along = (Site.Points[1] - Site.Points[0]).GetSafeNormal2D();
+		const FVector Across(-Along.Y, Along.X, 0.0);
+		FVector Rock = FVector::ZeroVector;
+		bool bRock = false;
+		for (const double Side : { 1.0, -1.0 })
+		{
+			const FVector Q = Axis + Across * Side * (R + 3.0 * V);
+			if (!bRock && Ground(Q))
+			{
+				Rock = Q;
+				bRock = true;
+			}
+		}
+		if (!bRock)
+		{
+			++WallSkipped;
+			continue;
+		}
+		// The field's entry: the first solid sample of 64, then a fine bisection from the sample before it
+		constexpr int32 Samples = 64;
+		int32 FirstSolid = Samples;
+		for (int32 Sample = 1; Sample <= Samples; ++Sample)
+		{
+			if (Ground(FMath::Lerp(Axis, Rock, Sample / static_cast<double>(Samples))))
+			{
+				FirstSolid = Sample;
+				break;
+			}
+		}
+		const FVector Entry = UVCArrowMovementComponent::FindEntryPoint(Ground, FMath::Lerp(Axis, Rock, (FirstSolid - 1) / static_cast<double>(Samples)),
+			FMath::Lerp(Axis, Rock, FirstSolid / static_cast<double>(Samples)), 30);
+		++WallChecked;
+		{
+			AVCArrowProjectile* Arrow = SpawnArrowMoving(W.World, Axis, Rock - Axis);
+			if (!TestNotNull(TEXT("the wall's arrow spawns"), Arrow))
+			{
+				return false;
+			}
+			const bool bFlying = TickOnce(Arrow);
+			const FVector Stop = Arrow->GetActorLocation();
+			if (bFlying)
+			{
+				if (++WallFlew <= 10)
+				{
+					AddError(FString::Printf(TEXT("cell (%d, %d): the arrow from %s into the rock at %s flew on"), Site.Cell.X, Site.Cell.Y, *Axis.ToCompactString(), *Rock.ToCompactString()));
+				}
+			}
+			else if ((FMath::PointDistToSegment(Stop, Axis, Rock) >= 1.0 || FVector::Dist(Stop, Entry) > 2.0 * V) && ++WallFar <= 10)
+			{
+				AddError(FString::Printf(TEXT("cell (%d, %d): the arrow into the rock stopped at %s, %.1f from the path and %.1f from the field's entry %s (the generated height there %.1f)"),
+					Site.Cell.X, Site.Cell.Y, *Stop.ToCompactString(), FMath::PointDistToSegment(Stop, Axis, Rock), FVector::Dist(Stop, Entry), *Entry.ToCompactString(),
+					Manager.GetGeneratedSurfacePoint(Stop).Z));
+			}
+			Arrow->Destroy();
+		}
+	}
+
+	// ---- Open ground on the same world: more than MaxLength + 2,000 from every listed mouth, the stop within 2V of the height
+	const double Clearance = Settings.MaxLength + 2000.0;
+	int32 OpenChecked = 0, OpenSkipped = 0, OpenFar = 0;
+	for (double Y = -35000.0; Y <= 35000.0 && OpenChecked < 20; Y += 2500.0)
+	{
+		for (double X = -35000.0; X <= 35000.0 && OpenChecked < 20; X += 2500.0)
+		{
+			const bool bNearMouth = Sites.ContainsByPredicate([X, Y, Clearance](const FVoxelCaveEntranceSite& Site)
+			{
+				return FVector2D::Distance(FVector2D(Site.Mouth.X, Site.Mouth.Y), FVector2D(X, Y)) <= Clearance;
+			});
+			if (bNearMouth)
+			{
+				continue;
+			}
+			const double Height = Manager.GetGeneratedSurfacePoint(FVector(X, Y, 0.0)).Z;
+			const FVector End(X, Y, Height - 100.0);
+			if (!Ground(End))
+			{
+				++OpenSkipped; // a cave opens there
+				continue;
+			}
+			++OpenChecked;
+			AVCArrowProjectile* Arrow = SpawnArrowMoving(W.World, FVector(X, Y, Height + 100.0), FVector(0.0, 0.0, -200.0));
+			if (!TestNotNull(TEXT("the open ground's arrow spawns"), Arrow))
+			{
+				return false;
+			}
+			const bool bFlying = TickOnce(Arrow);
+			const FVector Stop = Arrow->GetActorLocation();
+			if ((bFlying || FMath::Abs(Stop.Z - Height) > 2.0 * V) && ++OpenFar <= 10)
+			{
+				AddError(FString::Printf(TEXT("open ground (%.0f, %.0f): the arrow down through the surface %s at %s, the height %.1f"), X, Y,
+					bFlying ? TEXT("flew on") : TEXT("stopped"), *Stop.ToCompactString(), Height));
+			}
+			Arrow->Destroy();
+		}
+	}
+
+	AddInfo(FString::Printf(TEXT("cave entrances: cells of %.0f, width %.0f, longest %.0f, voxels of %.0f; %d sites in the window; mouth: %d checked, %d skipped, %d stopped, %d with collision cooked; control (entrances off): %d stopped, %d at the height; wall: %d checked, %d skipped (no rock beside), %d flew on, %d away from the entry; open ground: %d checked, %d skipped (a cave), %d away from the height"),
+		Settings.CellSize, Settings.Width, Settings.MaxLength, V, Sites.Num(), MouthChecked, MouthSkipped, MouthStopped, Cooked, ControlStopped, ControlAtHeight,
+		WallChecked, WallSkipped, WallFlew, WallFar, OpenChecked, OpenSkipped, OpenFar));
+	TestTrue(TEXT("not vacuous: 5 mouths checked"), MouthChecked >= 5);
+	TestTrue(TEXT("not vacuous: 5 walls checked"), WallChecked >= 5);
+	TestTrue(TEXT("not vacuous: 5 points of open ground checked"), OpenChecked >= 5);
+	TestEqual(TEXT("no collision is cooked at the mouths"), Cooked, 0);
+	TestEqual(TEXT("arrows into a mouth stopped"), MouthStopped, 0);
+	TestEqual(TEXT("the control: every arrow into a mouth stops with the entrances off"), ControlStopped, MouthChecked);
+	TestEqual(TEXT("the control: each at the height, bit for bit"), ControlAtHeight, MouthChecked);
+	TestEqual(TEXT("arrows into the rock that flew on"), WallFlew, 0);
+	TestEqual(TEXT("arrows into the rock stopped off the path or more than 2V from the field's entry"), WallFar, 0);
+	TestEqual(TEXT("arrows on open ground stopped more than 2V from the height (or not at all)"), OpenFar, 0);
+	Off.Stop();
 	W.Stop();
 	return true;
 }

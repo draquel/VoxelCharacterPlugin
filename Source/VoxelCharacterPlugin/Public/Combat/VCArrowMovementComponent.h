@@ -22,7 +22,9 @@ class UVoxelChunkManager;
  * the collision keep flying. On a world whose generated ground reads the 3D relief (UVoxelChunkManager::HasGeneratedRelief:
  * overhangs, cliffs, hollows) the ground is the generated voxel, not the column's top: the arrow stops where its tick's
  * path first enters generated ground (sampled a voxel at a time, then FindEntryPoint), so it ends at a cliff's face or a
- * roof thinner than its travel and flies on through a hollow (D233).
+ * roof thinner than its travel and flies on through a hollow (D233). A world with cave entrances
+ * (UVoxelChunkManager::GetCaveEntrances) is read the same way: a tunnel's mouth is air under the generated height, as a
+ * hollow is, so the arrow flies into a tunnel whose cells are stored and stops at the rock beside it.
  *
  * The wind (D83, with WorldWeatherPlugin): the weather's wind where the arrow is, times its exposure (none under shelter).
  * The arrow's motion across its launch heading, in the local horizontal, takes the cross wind's at WindResponse a second
@@ -121,7 +123,8 @@ private:
 	void RefreshWorldBounds();
 
 	/**
-	 * Past the cooked collision and in generated ground: stops the arrow. On a world that reads the 3D relief it samples
+	 * Past the cooked collision and in generated ground: stops the arrow. On a world that reads the 3D relief or has cave
+	 * entrances (a tunnel's mouth is air under the generated height, as an overhang's hollow is) it samples
 	 * the tick's path with IsUnderGeneratedGround a voxel at a time from its start (at most MaxPathSamples samples, a
 	 * longer step on a longer path) and stops at the entry point between the last sample in air and the first in ground
 	 * (FindEntryPoint; game thread, the movement's own tick, on the server and on every client alike); elsewhere at the
@@ -132,7 +135,7 @@ private:
 	 */
 	bool StopInUncookedGround(const UVoxelChunkManager& ChunkManager, const FVector& StartLocation);
 
-	/** The most ground queries StopInUncookedGround makes along a tick's path on a relief world, before its bisection */
+	/** The most ground queries StopInUncookedGround makes along a tick's path on a relief or cave entrance world, before its bisection */
 	static constexpr int32 MaxPathSamples = 16;
 
 	/** Reads the weather's wind at the arrow every WindSampleInterval (WITH_WORLD_WEATHER; zero otherwise). */
