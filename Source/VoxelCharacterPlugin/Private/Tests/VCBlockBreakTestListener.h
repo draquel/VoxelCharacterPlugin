@@ -7,8 +7,8 @@
 #include "VCBlockBreakTestListener.generated.h"
 
 /**
- * Test-only sink for AVCPlayerController::OnVoxelGathered and UVCBlockInteractionComponent::OnBlockBroken (dynamic
- * delegates need a UFUNCTION target). Lives outside the WITH_AUTOMATION_TESTS guard because UHT cannot skip a conditional
+ * Test-only sink for AVCPlayerController::OnVoxelGathered, AVCPlayerController::OnVoxelEditBlocked and
+ * UVCBlockInteractionComponent::OnBlockBroken (dynamic delegates need a UFUNCTION target). Lives outside the WITH_AUTOMATION_TESTS guard because UHT cannot skip a conditional
  * UCLASS.
  */
 UCLASS()
@@ -30,7 +30,17 @@ public:
 		++Broken;
 	}
 
+	UFUNCTION()
+	void HandleEditBlocked(int32 RejectedVoxelCount)
+	{
+		++Blocked;
+		LastBlockedCount = RejectedVoxelCount;
+	}
+
 	int32 Paid = 0;
 	uint8 LastMaterial = 255;
 	int32 Broken = 0;
+	/** OnVoxelEditBlocked broadcasts, and the count the last one carried */
+	int32 Blocked = 0;
+	int32 LastBlockedCount = 0;
 };

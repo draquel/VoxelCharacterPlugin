@@ -265,6 +265,18 @@ public:
 	static bool IsVoxelInEditReach(const FVector& PawnLocation, const FIntVector& VoxelCoord, const UVoxelWorldConfiguration* Config);
 
 	/**
+	 * Whether a voxel is under the world's floor (D228): the edit manager's predicate (UVoxelEditManager::IsUnderWorldFloor)
+	 * at the voxel's centre. The server refuses a dig or a place there, and a client does not send one (it raises the
+	 * blocked notice itself); both ask this. False on a world without a floor (an underground depth of 0, a planet, a
+	 * block world).
+	 * @param ChunkManager The world's chunk manager
+	 * @param VoxelCoord   Global voxel coordinate
+	 * @return True when the voxel's centre is under the floor; false without a chunk manager, its configuration or its
+	 *         edit manager
+	 */
+	static bool IsVoxelUnderWorldFloor(const UVoxelChunkManager* ChunkManager, const FIntVector& VoxelCoord);
+
+	/**
 	 * Whether placing a block in a voxel would close terrain around a pawn (this player, another, an NPC): the server
 	 * refuses such a place, and the placement preview turns red. Cubic: the block's own cell, less a 2 uu margin, so a
 	 * pawn only touching a face is not inside it. Smooth: a cube centred on the voxel's sample, half a voxel and 10 uu.
@@ -289,6 +301,14 @@ public:
 	/** Server->owning-client notification that a modification request was blocked (edit protection). */
 	UFUNCTION(Client, Reliable)
 	void Client_NotifyVoxelEditBlocked(int32 RejectedVoxelCount);
+
+	/**
+	 * Raise the blocked notice on this machine: broadcast OnVoxelEditBlocked and show the built-in message. What
+	 * Client_NotifyVoxelEditBlocked runs on the owning client, and what a client calls itself for an edit it does not
+	 * send (a dig or a place under the world's floor).
+	 * @param RejectedVoxelCount The voxels refused
+	 */
+	void NotifyVoxelEditBlocked(int32 RejectedVoxelCount);
 
 	// --- Edit feedback ---
 

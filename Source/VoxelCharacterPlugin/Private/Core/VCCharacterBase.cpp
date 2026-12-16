@@ -3113,6 +3113,12 @@ void AVCCharacterBase::PressPrimaryAction()
 	AVCPlayerController* PC = Cast<AVCPlayerController>(GetController());
 	if (PC && FindEditTarget(Hit, DigVoxel, PlaceVoxel))
 	{
+		// A dig under the world's floor is not sent: the server would refuse it by the same predicate (D228).
+		if (AVCPlayerController::IsVoxelUnderWorldFloor(ChunkMgr, DigVoxel))
+		{
+			PC->NotifyVoxelEditBlocked(1);
+			return;
+		}
 		PlayOwnAction(EVCAnimAction::Dig);
 		PC->Server_RequestVoxelModification(DigVoxel, EVCVoxelModificationType::Destroy, 0);
 	}
@@ -3183,6 +3189,12 @@ void AVCCharacterBase::PressSecondaryAction()
 	AVCPlayerController* PC = Cast<AVCPlayerController>(GetController());
 	if (PC && FindEditTarget(Hit, DigVoxel, PlaceVoxel))
 	{
+		// A place under the world's floor is not sent: the server would refuse it by the same predicate (D228).
+		if (AVCPlayerController::IsVoxelUnderWorldFloor(UVoxelChunkManager::Find(GetWorld()), PlaceVoxel))
+		{
+			PC->NotifyVoxelEditBlocked(1);
+			return;
+		}
 		PlayOwnAction(EVCAnimAction::Place);
 		PC->Server_RequestVoxelModification(PlaceVoxel, EVCVoxelModificationType::Place, 2); // Stone
 	}
