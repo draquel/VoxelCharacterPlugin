@@ -371,9 +371,12 @@ Hold to draw, release to shoot; the server measures the draw, uses the arrow and
   no cooked collision it stops at that surface. On a world with VoxelWorlds' 3D relief (`HasGeneratedRelief`) the
   column's top is not the ground (an overhang's roof has air under it, a cliff's face stands over the height), so there
   the arrow asks whether the generated voxel is solid (`IsUnderGeneratedGround`) along the tick's path, a voxel a step
-  from its start, at most 16 samples a tick (a longer step on a longer path; only on a relief world), and stops where
-  the path first entered the ground (`UVCArrowMovementComponent::FindEntryPoint`, a bisection between the last sample in
-  air and the first in ground; the terrain variety plan's T2b), so a roof thinner than a tick's travel stops it. Tests
+  from its start, at most 16 samples a tick (a longer step on a longer path; only on a relief world or one with cave
+  entrances), and stops where the path first entered the ground (`UVCArrowMovementComponent::FindEntryPoint`, a bisection between the last sample in
+  air and the first in ground; the terrain variety plan's T2b), so a roof thinner than a tick's travel stops it. On a
+  world with cave entrances (`GetCaveEntrances` is set) the arrow reads the generated voxel the same way, as on a world
+  with the relief: a tunnel's mouth is air under the generated height, so an arrow flies into a tunnel whose cells are
+  stored and stops at the rock beside it (test `VoxelCharacter.Combat.Arrow.UncookedCaveEntrance`). Tests
   `VoxelCharacter.Combat.Arrow.UncookedRelief`, `.ThinRoof`, `.UncookedPlain` and `.EntryPoint`; shots `t2b_arrow_overhang_side.png` and `t2b_arrow_hollow_close.png` in the project's
   `Documentation/TerrainVariety/`. **The wind** (D83, with WorldWeatherPlugin, `WITH_WORLD_WEATHER`): every
   `WindSampleInterval` (0.1 s) the arrow reads the weather's wind where it is times the exposure there (none under
