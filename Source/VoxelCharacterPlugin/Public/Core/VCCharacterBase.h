@@ -1367,13 +1367,13 @@ protected:
 	// Integration Delegate Handlers
 	// =================================================================
 
-	/** Interaction target found — forward to PlayerController for HUD prompt. */
+	/** Interaction target found (an interaction point: an interactable component): forward to PlayerController for HUD prompt. */
 	UFUNCTION()
-	void HandleInteractableFound(AActor* InteractableActor);
+	void HandleInteractableFound(UActorComponent* InteractionPoint);
 
-	/** Interaction target lost — hide HUD prompt. */
+	/** Interaction target lost (null when the point was destroyed): hide HUD prompt. */
 	UFUNCTION()
-	void HandleInteractableLost(AActor* InteractableActor);
+	void HandleInteractableLost(UActorComponent* InteractionPoint);
 
 	/** An item was equipped: re-attach the visuals for the current view mode. */
 	UFUNCTION()

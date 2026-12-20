@@ -2420,21 +2420,21 @@ void AVCCharacterBase::OnEquipmentAbilitiesChanged(const FGameplayTag& SlotTag)
 // Integration Delegate Handlers
 // ---------------------------------------------------------------------------
 
-void AVCCharacterBase::HandleInteractableFound(AActor* InteractableActor)
+void AVCCharacterBase::HandleInteractableFound(UActorComponent* InteractionPoint)
 {
-	UE_LOG(LogVoxelCharacter, Verbose, TEXT("Interactable found: %s"),
-		InteractableActor ? *InteractableActor->GetName() : TEXT("null"));
+	UE_LOG(LogVoxelCharacter, Verbose, TEXT("Interactable found: %s of %s"),
+		*GetNameSafe(InteractionPoint), *GetNameSafe(InteractionPoint ? InteractionPoint->GetOwner() : nullptr));
 
 	if (AVCPlayerController* PC = Cast<AVCPlayerController>(GetController()))
 	{
-		PC->ShowInteractionPrompt(InteractableActor);
+		PC->ShowInteractionPrompt(InteractionPoint);
 	}
 }
 
-void AVCCharacterBase::HandleInteractableLost(AActor* InteractableActor)
+void AVCCharacterBase::HandleInteractableLost(UActorComponent* InteractionPoint)
 {
-	UE_LOG(LogVoxelCharacter, Verbose, TEXT("Interactable lost: %s"),
-		InteractableActor ? *InteractableActor->GetName() : TEXT("null"));
+	UE_LOG(LogVoxelCharacter, Verbose, TEXT("Interactable lost: %s of %s"),
+		*GetNameSafe(InteractionPoint), *GetNameSafe(InteractionPoint ? InteractionPoint->GetOwner() : nullptr));
 
 	if (AVCPlayerController* PC = Cast<AVCPlayerController>(GetController()))
 	{

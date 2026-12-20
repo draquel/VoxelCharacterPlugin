@@ -49,6 +49,7 @@
 #if WITH_INTERACTION_PLUGIN
 #include "Subsystems/WorldItemPoolSubsystem.h"
 #include "Actors/WorldItem.h"
+#include "Components/InteractableComponent.h"
 #include "UI/InteractionPromptWidget.h"
 #endif
 
@@ -404,12 +405,12 @@ void AVCPlayerController::ToggleWorldMapUI()
 	UE_LOG(LogVoxelCharacter, Verbose, TEXT("ToggleWorldMapUI: %s"), bWorldMapOpen ? TEXT("Open") : TEXT("Closed"));
 }
 
-void AVCPlayerController::ShowInteractionPrompt(AActor* InteractableActor)
+void AVCPlayerController::ShowInteractionPrompt(UActorComponent* InteractionPoint)
 {
 #if WITH_INTERACTION_PLUGIN
 	if (UInteractionPromptWidget* Prompt = Cast<UInteractionPromptWidget>(InteractionPromptWidget))
 	{
-		Prompt->ShowPromptForActor(InteractableActor);
+		Prompt->ShowPromptForPoint(Cast<UInteractableComponent>(InteractionPoint));
 	}
 #endif
 }
@@ -568,12 +569,18 @@ void AVCPlayerController::CreatePersistentWidgets()
 			ClassToUse = UInteractionPromptWidget::StaticClass();
 		}
 		InteractionPromptWidget = CreateWidget<UUserWidget>(this, ClassToUse);
-		if (InteractionPromptWidget)
+		if (UInteractionPromptWidget* Prompt = Cast<UInteractionPromptWidget>(InteractionPromptWidget))
+		{
+			// The prompt places itself: at the targeted interaction point, or here when the point is not on screen.
+			Prompt->FallbackAnchor = FVector2D(0.5, 0.7);
+			Prompt->AddToViewport(2);
+			// Starts collapsed (NativeConstruct sets Collapsed)
+		}
+		else if (InteractionPromptWidget)
 		{
 			InteractionPromptWidget->AddToViewport(2);
 			InteractionPromptWidget->SetAnchorsInViewport(FAnchors(0.5f, 0.7f, 0.5f, 0.7f));
 			InteractionPromptWidget->SetAlignmentInViewport(FVector2D(0.5f, 0.5f));
-			// Starts collapsed (NativeConstruct sets Collapsed)
 		}
 	}
 #endif

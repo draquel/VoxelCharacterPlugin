@@ -153,9 +153,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
 	void ToggleWorldMapUI();
 
-	/** Show the interaction prompt for the given interactable actor. */
+	/**
+	 * Show the interaction prompt for an interaction point.
+	 * @param InteractionPoint The point: an interactable component of InteractionPlugin (a plain component here, for the
+	 *                         plugin is optional); anything else hides the prompt
+	 */
 	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
-	void ShowInteractionPrompt(AActor* InteractableActor);
+	void ShowInteractionPrompt(UActorComponent* InteractionPoint);
 
 	/** Hide the interaction prompt. */
 	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
