@@ -131,6 +131,8 @@ struct FVCAnimInput
 
 	/** The base set's (Unarmed's) locomotion: what plays for a family the held set lacks (D88), or null. */
 	const UVCLocomotionClipSet* BaseLocomotionClips = nullptr;
+	/** The pose of the seat the character sits in (IVCAnimatedCharacter::GetAnimSeatedPose, D298), or null. An asset. */
+	UAnimSequenceBase* SeatedPose = nullptr;
 };
 
 /**
@@ -376,6 +378,20 @@ public:
 	/** Where the off hand's wrist goes, in hand_r's space: the held set's OffHandGrip. */
 	UPROPERTY(BlueprintReadOnly, Category = "VoxelCharacter|Animation")
 	FVector HandIKEffector = FVector::ZeroVector;
+
+	// ==================== Seated (the vehicle plan's P3b, D298) ====================
+
+	/**
+	 * The character sits in a seat that names a pose: the graph plays SeatedPose in place of everything before its
+	 * output, blended in over 0.2 s (Scripts/setup_character_seated.py adds the branch to each of the three graphs).
+	 * While it is true FootIKAlpha, FootBoneIKAlpha, StanceWeight, LookAtAlpha, HandIKAlpha and AimRaiseWeight are 0.
+	 */
+	UPROPERTY(BlueprintReadOnly, Category = "VoxelCharacter|Animation")
+	bool bIsSeated = false;
+
+	/** The seat's pose while bIsSeated; null otherwise. */
+	UPROPERTY(BlueprintReadOnly, Category = "VoxelCharacter|Animation")
+	TObjectPtr<UAnimSequenceBase> SeatedPose;
 
 	// ==================== Tuning ====================
 

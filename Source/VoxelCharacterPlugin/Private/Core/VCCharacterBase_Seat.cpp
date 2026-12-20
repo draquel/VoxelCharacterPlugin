@@ -593,3 +593,10 @@ void AVCCharacterBase::BeginSeatView(UObject* Seat)
 		PC->SetViewTargetWithBlend(View, SeatViewBlendSeconds);
 	}
 }
+
+UAnimSequenceBase* AVCCharacterBase::GetAnimSeatedPose() const
+{
+	// The pose shows once the body is in its seat (a client still waiting for the seat's owner shows no body at all).
+	UObject* Seat = bSeatApplied ? ResolveSeat() : nullptr;
+	return Seat ? ICGFSeatInterface::Execute_GetSeatPose(Seat) : nullptr;
+}
