@@ -1788,7 +1788,10 @@ search at one node a frame gives `FindPath`'s route and partial flag).
 (`UHotbarWidget` in ItemInventoryPlugin) or this one, each a `TSubclassOf<UUserWidget>` property defaulting to the C++
 class.
 
-- Persistent (`CreatePersistentWidgets`): the hotbar, the interaction prompt, `UVCVitalsWidget` (health, stamina,
+- Persistent (`CreatePersistentWidgets`): the hotbar, the interaction prompt (InteractionPlugin's
+  `UInteractionPromptWidget`: the character's found and lost handlers pass the interaction point to
+  `AVCPlayerController::ShowInteractionPrompt`, and the widget places itself just above that point on screen, or at
+  50% / 70% of the viewport when the point is behind the camera; the controller sets no anchors for it), `UVCVitalsWidget` (health, stamina,
   breath, the `EDIT` cue, the torch, an objective line and a timed toast), the minimap, the aim reticle
   (`UVCReticleWidget`, centre-anchored: a dot and four ticks, shown while the pawn aims (`IsAiming`), the ticks closing
   with the owner's draw and the colour red over a hostile; C3), `UVCCarriedWeaponsWidget` just above the hotbar (one
