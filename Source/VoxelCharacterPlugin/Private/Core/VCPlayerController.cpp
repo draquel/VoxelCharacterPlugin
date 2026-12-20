@@ -176,6 +176,11 @@ void AVCPlayerController::PawnLeavingGame()
 {
 	if (HasAuthority())
 	{
+		// A seated player leaves its seat as it goes, so the seat is free and the place kept is beside the car (D298).
+		if (AVCCharacterBase* Avatar = Cast<AVCCharacterBase>(GetPawn()))
+		{
+			Avatar->ForceLeaveSeat();
+		}
 		if (AVCPlayerState* PS = GetPlayerState<AVCPlayerState>())
 		{
 			PS->CaptureAvatarState();
@@ -190,6 +195,11 @@ void AVCPlayerController::OnUnPossess()
 	// avatar's items / transform / vitals on the player state for the save (feature 9).
 	if (HasAuthority())
 	{
+		// Out of a seat first: a pawn nobody controls does not stay in a car (D298).
+		if (AVCCharacterBase* Avatar = Cast<AVCCharacterBase>(GetPawn()))
+		{
+			Avatar->ForceLeaveSeat();
+		}
 		if (AVCPlayerState* PS = GetPlayerState<AVCPlayerState>())
 		{
 			PS->CaptureAvatarState();

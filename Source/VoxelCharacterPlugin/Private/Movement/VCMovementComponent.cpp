@@ -946,6 +946,46 @@ double UVCMovementComponent::GetFlightLevel(const FVector& Location) const
 	return bPlanetGravity ? FVector::Dist(Location, CachedWorldBounds.Center) : Location.Z;
 }
 
+void UVCMovementComponent::SetMovementMode(EMovementMode NewMovementMode, uint8 NewCustomMode)
+{
+	// A restart, the end of a terrain wait, a water check or a replicated mode would each put a seated character's
+	// movement back on while its capsule is attached to the car.
+	if (bSeated && NewMovementMode != MOVE_None)
+	{
+		return;
+	}
+	Super::SetMovementMode(NewMovementMode, NewCustomMode);
+}
+
+void UVCMovementComponent::SetSeated(bool bInSeated)
+{
+	if (bSeated == bInSeated)
+	{
+		return;
+	}
+	const bool bServer = CharacterOwner && CharacterOwner->HasAuthority();
+	if (bInSeated)
+	{
+		StopMovementImmediately();
+		SetMovementMode(MOVE_None);
+		bSeated = true;
+		if (bServer)
+		{
+			bSeatSavedIgnoreClientErrors = bIgnoreClientMovementErrorChecksAndCorrection;
+			bIgnoreClientMovementErrorChecksAndCorrection = true;
+		}
+	}
+	else
+	{
+		bSeated = false;
+		if (bServer)
+		{
+			bIgnoreClientMovementErrorChecksAndCorrection = bSeatSavedIgnoreClientErrors;
+		}
+		SetDefaultMovementMode();
+	}
+}
+
 void UVCMovementComponent::OnMovementModeChanged(EMovementMode PreviousMovementMode, uint8 PreviousCustomMode)
 {
 	Super::OnMovementModeChanged(PreviousMovementMode, PreviousCustomMode);
@@ -2056,6 +2096,11 @@ void UVCMovementComponent::OnVoxelCollisionReady(const FIntVector& ChunkCoord)
 
 bool UVCMovementComponent::ResolveTerrainEmbedding()
 {
+	// A seated character is where its seat is; terrain that closes around the car is the car's to deal with.
+	if (bSeated)
+	{
+		return false;
+	}
 	ACharacter* Character = GetCharacterOwner();
 	UWorld* World = GetWorld();
 	UVoxelChunkManager* ChunkMgr = World ? UVoxelChunkManager::Find(World) : nullptr;

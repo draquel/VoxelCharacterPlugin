@@ -10,6 +10,8 @@
 #include "Types/CGFItemTypes.h"
 #include "Interfaces/CGFInventoryInterface.h"
 #include "Interfaces/CGFLightBearerInterface.h"
+#include "Interfaces/CGFSeatOccupantInterface.h"
+#include "Types/CGFSeatTypes.h"
 #include "Effects/VCRagdollBuoyancy.h"
 #include "Animation/VCActionMontageComponent.h"
 #include "Engine/NetSerialization.h"
@@ -78,7 +80,8 @@ class VOXELCHARACTERPLUGIN_API AVCCharacterBase : public ACharacter,
 	public IAbilitySystemInterface,
 	public ICGFInventoryInterface,
 	public ICGFLightBearerInterface,
-	public IVCAnimatedCharacter
+	public IVCAnimatedCharacter,
+	public ICGFSeatOccupantInterface
 {
 	GENERATED_BODY()
 
@@ -282,6 +285,57 @@ public:
 	/** This body is a kept corpse (no longer anyone's pawn). */
 	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Combat")
 	bool IsCorpse() const { return bIsCorpse; }
+
+	// --- The seat (D298): a seated character is this character, attached to its seat's place on every machine ---
+
+	// ICGFSeatOccupantInterface
+	/** Server: take a seat. Refused for no seat, an object that is no seat, a character already seated, a dead or downed one. */
+	virtual bool EnterSeat_Implementation(UObject* Seat) override;
+	/** Server: stand at StandAt, out of the seat. The seat calls this; a request to leave goes to the seat (Server_RequestLeaveSeat). */
+	virtual bool LeaveSeat_Implementation(const FTransform& StandAt) override;
+	virtual UObject* GetOccupiedSeat_Implementation() const override;
+	virtual bool IsSeated_Implementation() const override;
+	virtual void GetStandingSize_Implementation(float& OutRadius, float& OutHalfHeight) const override;
+
+	/** @return The seat this character sits in, as it replicates; not set when it stands */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Seat")
+	const FCGFSeatRef& GetSeatRef() const { return SeatRef; }
+
+	/** @return True while this character sits in a seat (on a client: from the moment the seat is known, its owner there or not) */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Seat")
+	bool IsSeatedNow() const { return SeatRef.IsSet(); }
+
+	/** @return The role of the seat it sits in (State.Seated.Driver or State.Seated.Passenger); no tag when it stands */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Seat")
+	FGameplayTag GetSeatRole() const { return SeatRef.Role; }
+
+	/**
+	 * Server: out of the seat, whatever the seat's rule about leaving says (dying, the controller going, falling out of
+	 * the world, a save loaded). The seat is asked for a forced leave and puts the character out at its place; when the
+	 * seat is gone, or does not let go, the character stands where it is, upright. Nothing when it is not seated.
+	 */
+	void ForceLeaveSeat();
+
+	/**
+	 * @return Where a save puts this character: where it is, or, seated, where its seat would put it out (a save never
+	 * stores a place inside a car)
+	 */
+	FTransform GetSaveTransform() const;
+
+	/** A seated character's velocity is its seat's (the movement component's is zero); on foot the engine's. */
+	virtual FVector GetVelocity() const override;
+
+	/** Owning client to server: ask the seat to let this character out. The seat's rule decides (a moving car refuses). */
+	UFUNCTION(Server, Reliable)
+	void Server_RequestLeaveSeat();
+
+	/**
+	 * Server to the owning client: where it stands after leaving its seat. It comes with the cleared seat, in either
+	 * order: the place alone is kept until the seat is cleared, the cleared seat alone holds the character in its seat
+	 * until the place comes.
+	 */
+	UFUNCTION(Client, Reliable)
+	void Client_StandAt(const FTransform& StandAt);
 
 	/**
 	 * Where the server's corpse froze, each physics body's world transform (G204).
@@ -1666,4 +1720,52 @@ protected:
 	/** Draw on-screen debug overlay with terrain, camera, and movement info. */
 	void DrawVoxelDebugInfo();
 #endif
+
+private:
+	friend struct FVCSeatTestAccess;
+
+	/** The seat this character sits in (D298). Set and cleared on the server; a client applies or undoes the seat when it arrives. */
+	UPROPERTY(ReplicatedUsing = OnRep_SeatRef)
+	FCGFSeatRef SeatRef;
+
+	UFUNCTION()
+	void OnRep_SeatRef();
+
+	/** The seat object SeatRef names, once found on its owner. */
+	mutable TWeakObjectPtr<UObject> SeatObject;
+
+	/** The movement and the collision are off for a seat (ApplySeat, or a client waiting for its seat's owner). */
+	bool bSeatHeld = false;
+	/** Attached to the seat's place. */
+	bool bSeatApplied = false;
+	/** This machine hid the character until its seat's owner arrives. */
+	bool bSeatHidden = false;
+	/** The actor's collision before the seat turned it off. */
+	bool bSeatSavedCollision = true;
+	/** The seated tags this character added to its ability system (server), by the role it added. */
+	FGameplayTag SeatTagRole;
+	bool bSeatTagged = false;
+	/** Owning client: the place to stand came before the cleared seat. */
+	bool bHasPendingStand = false;
+	FTransform PendingStand;
+	/** Owning client: seconds left to wait for the place to stand after the seat was cleared; 0 = not waiting. */
+	float StandWaitSeconds = 0.f;
+
+	/** @return The seat object SeatRef names on its owner; null while the owner or the seat is not on this machine */
+	UObject* ResolveSeat() const;
+	/** Movement and collision off, the first half of sitting: all a client can do before its seat's owner arrives. */
+	void HoldForSeat();
+	/**
+	 * Every machine: movement off, collision off, attached to the seat's place, the tags on the server, shown. Where the
+	 * seat is not on this machine yet (a client), the character is held and hidden, and Tick tries again.
+	 * @return True when the character is attached to its seat
+	 */
+	bool ApplySeat();
+	/** Every machine: the reverse of ApplySeat, in reverse order; placed at StandAt when given one. */
+	void UndoSeat(const FTransform* StandAt);
+	void SetSeatTags(bool bOn);
+	/** Per frame: a seat that arrived late is applied, one that went with no call is left (server) or waited for (client). */
+	void TickSeat(float DeltaSeconds);
+	/** The seat's part of EndPlay: a body that is destroyed frees its seat; its tags never outlive it. */
+	void EndSeat(EEndPlayReason::Type EndPlayReason);
 };

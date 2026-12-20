@@ -454,6 +454,8 @@ void AVCCharacterBase::BeginPlay()
 
 void AVCCharacterBase::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	EndSeat(EndPlayReason);
+
 	// Unbind from collision manager delegate
 	if (UVoxelCollisionManager* ColMgr = CachedCollisionManager.Get())
 	{
@@ -555,6 +557,8 @@ void AVCCharacterBase::UpdateWeatherEffects()
 void AVCCharacterBase::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	TickSeat(DeltaSeconds);
 
 	// A planet's ragdoll: the pull toward the centre (until the corpse freezes).
 	if (!RagdollGravityDirection.IsZero())
@@ -709,6 +713,7 @@ void AVCCharacterBase::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AVCCharacterBase, bIsCorpse);
+	DOREPLIFETIME(AVCCharacterBase, SeatRef);
 	DOREPLIFETIME(AVCCharacterBase, CorpsePose);
 	DOREPLIFETIME(AVCCharacterBase, CorpseAppearance);
 	DOREPLIFETIME(AVCCharacterBase, bIsAiming);
@@ -1469,6 +1474,9 @@ void AVCCharacterBase::ShareOwnAction(EVCAnimAction Action)
 
 void AVCCharacterBase::Incapacitate()
 {
+	// Down or dead in a seat: out of it first, at the place the seat gives, whatever the seat's rule about leaving (D298).
+	ForceLeaveSeat();
+
 	// Down or dead: the string is empty and no reload runs (D101).
 	if (HasAuthority())
 	{
@@ -3717,6 +3725,8 @@ void AVCCharacterBase::ApplyPendingSaveState()
 	{
 		return;
 	}
+	// A save loaded on a seated character places it: out of the seat first (D298).
+	ForceLeaveSeat();
 
 #if WITH_INVENTORY_PLUGIN
 	if (PS->bHasPendingItemSnapshot)
