@@ -7,16 +7,30 @@
 #include "Core/VCCharacterBase.h"
 
 #include "AbilitySystemComponent.h"
+#include "Animation/VCActionMontageComponent.h"
+#include "Combat/VCRangedAttackAbility.h"
 #include "Components/CapsuleComponent.h"
+#include "Core/VCPlayerController.h"
+#include "Core/VCSeatRules.h"
 #include "Interfaces/CGFSeatInterface.h"
 #include "Movement/VCMovementComponent.h"
 #include "Tags/CGFGameplayTags.h"
 #include "VoxelCharacterPlugin.h"
 
+#if WITH_INTERACTION_PLUGIN
+#include "Components/InteractionComponent.h"
+#endif
+
 namespace
 {
 	/** How long the owning client waits for its place to stand once its seat is cleared, before it stands where it is. */
 	constexpr float StandWaitLimitSeconds = 1.0f;
+	/** The owning player's view blends to the seat's and back over this long. */
+	constexpr float SeatViewBlendSeconds = 0.3f;
+	/** The seat's line is asked of the seat this often: it changes with the car's speed. */
+	constexpr float SeatPromptPeriodSeconds = 0.5f;
+	/** A refusal's toast stays this long. */
+	constexpr float SeatRefusalToastSeconds = 2.0f;
 }
 
 UObject* AVCCharacterBase::ResolveSeat() const
@@ -173,11 +187,24 @@ FVector AVCCharacterBase::GetVelocity() const
 
 void AVCCharacterBase::Server_RequestLeaveSeat_Implementation()
 {
-	if (UObject* Seat = ResolveSeat())
+	UObject* Seat = ResolveSeat();
+	if (!Seat)
 	{
-		// The seat's rule decides, and the seat tells this character where to stand (LeaveSeat).
-		ICGFSeatInterface::Execute_RequestOccupantLeave(Seat, this, false);
+		return;
 	}
+	// The seat's rule decides here, whatever the client saw when it asked (the car may have sped up since): a refusal
+	// goes back as the seat's reason.
+	FText WhyNot;
+	if (!ICGFSeatInterface::Execute_CanOccupantLeave(Seat, this, WhyNot))
+	{
+		if (AVCPlayerController* PC = Cast<AVCPlayerController>(GetController()); PC && !WhyNot.IsEmpty())
+		{
+			PC->Client_ShowToast(WhyNot, SeatRefusalToastSeconds);
+		}
+		return;
+	}
+	// The seat tells this character where to stand (LeaveSeat).
+	ICGFSeatInterface::Execute_RequestOccupantLeave(Seat, this, false);
 }
 
 void AVCCharacterBase::Client_StandAt_Implementation(const FTransform& StandAt)
@@ -252,6 +279,23 @@ void AVCCharacterBase::HoldForSeat()
 	// The actor's switch, so the capsule keeps its profile for the way back.
 	bSeatSavedCollision = GetActorEnableCollision();
 	SetActorEnableCollision(false);
+	// What the hands and the legs were doing ends (D295), the body is shown to its own player and the hands shown empty.
+	EndActionsForSeat();
+	UpdateMeshVisibility();
+	if (IsLocallyControlled())
+	{
+#if WITH_INTERACTION_PLUGIN
+		// A seated character finds no target (it refuses for itself): the one it had goes now, not at the next pass.
+		if (InteractionComponent)
+		{
+			InteractionComponent->RefreshDetection();
+		}
+#endif
+		if (AVCPlayerController* PC = Cast<AVCPlayerController>(GetController()))
+		{
+			PC->CloseSeatRefusedPanels();
+		}
+	}
 }
 
 bool AVCCharacterBase::ApplySeat()
@@ -282,6 +326,7 @@ bool AVCCharacterBase::ApplySeat()
 		bSeatHidden = false;
 	}
 	bSeatApplied = true;
+	BeginSeatView(Seat);
 	return true;
 }
 
@@ -291,6 +336,22 @@ void AVCCharacterBase::UndoSeat(const FTransform* StandAt)
 	bHasPendingStand = false;
 	StandWaitSeconds = 0.f;
 	SeatObject.Reset();
+	if (bSeatViewTaken)
+	{
+		// The owning player's view comes back to its character, and the seat's line goes.
+		bSeatViewTaken = false;
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			if (PC->GetViewTarget() != this)
+			{
+				PC->SetViewTargetWithBlend(this, SeatViewBlendSeconds);
+			}
+			if (AVCPlayerController* Ours = Cast<AVCPlayerController>(PC))
+			{
+				Ours->ShowSeatPrompt(FText::GetEmpty());
+			}
+		}
+	}
 	if (bSeatHidden)
 	{
 		SetActorHiddenInGame(false);
@@ -323,6 +384,8 @@ void AVCCharacterBase::UndoSeat(const FTransform* StandAt)
 			Move->DisableMovement();
 		}
 	}
+	// The body as the view mode has it again, and what the hands hold shown.
+	UpdateMeshVisibility();
 }
 
 void AVCCharacterBase::SetSeatTags(bool bOn)
@@ -390,6 +453,25 @@ void AVCCharacterBase::TickSeat(float DeltaSeconds)
 		// engine detached the character as the owner went: hidden again until the owner is back).
 		ApplySeat();
 	}
+	if (!bSeatApplied || !Seat)
+	{
+		return;
+	}
+	// The player whose character this is: its view on the seat's (a controller that arrived after the seat takes it
+	// here), and the seat's line, asked again as the car speeds up and slows down.
+	BeginSeatView(Seat);
+	if (bSeatViewTaken)
+	{
+		SeatPromptSeconds -= DeltaSeconds;
+		if (SeatPromptSeconds <= 0.f)
+		{
+			SeatPromptSeconds = SeatPromptPeriodSeconds;
+			if (AVCPlayerController* PC = Cast<AVCPlayerController>(GetController()))
+			{
+				PC->ShowSeatPrompt(GetSeatPrompt());
+			}
+		}
+	}
 }
 
 void AVCCharacterBase::EndSeat(EEndPlayReason::Type EndPlayReason)
@@ -401,4 +483,113 @@ void AVCCharacterBase::EndSeat(EEndPlayReason::Type EndPlayReason)
 	}
 	// The ability system is the player state's and outlives this body.
 	SetSeatTags(false);
+}
+
+// ---------------------------------------------------------------------------
+// What a seat allows (D295), the keys of a seated player, its view
+// ---------------------------------------------------------------------------
+
+bool AVCCharacterBase::MayDoSeated(EVCSeatAction Action) const
+{
+	if (!SeatRef.IsSet())
+	{
+		return true;
+	}
+	// A seat that names no role allows what a driver's does: nothing.
+	return VCSeatRules::Allows(SeatRef.Role.IsValid() ? SeatRef.Role : FGameplayTag(CGFGameplayTags::State_Seated), Action);
+}
+
+bool AVCCharacterBase::CanLeaveSeatNow(FText& OutWhyNot) const
+{
+	OutWhyNot = FText::GetEmpty();
+	UObject* Seat = ResolveSeat();
+	return Seat && ICGFSeatInterface::Execute_CanOccupantLeave(Seat, this, OutWhyNot);
+}
+
+FText AVCCharacterBase::GetSeatPrompt() const
+{
+	if (!ResolveSeat())
+	{
+		return FText::GetEmpty();
+	}
+	FText WhyNot;
+	return CanLeaveSeatNow(WhyNot) ? NSLOCTEXT("VCSeat", "GetOut", "Get out") : WhyNot;
+}
+
+UActorComponent* AVCCharacterBase::GetInteractionComponent_Implementation() const
+{
+#if WITH_INTERACTION_PLUGIN
+	return InteractionComponent;
+#else
+	return nullptr;
+#endif
+}
+
+bool AVCCharacterBase::IsInteractionRefused_Implementation() const
+{
+	return !MayDoSeated(EVCSeatAction::Interact);
+}
+
+void AVCCharacterBase::EndActionsForSeat()
+{
+	const bool bOwner = IsLocallyControlled();
+	if (bOwner)
+	{
+		// A draw held on the way in is let go on the owner: its own flags and its own montage.
+		bDrawWaitsForNock = false;
+		if (bDrawingRangedWeapon)
+		{
+			bDrawingRangedWeapon = false;
+			if (ActionMontages)
+			{
+				ActionMontages->StopActionLocal(EVCAnimAction::Draw);
+			}
+		}
+		SetWantsToAim(false);
+		CancelCharge(/*bLower*/ false);
+		StopBlock();
+		SetEditModeEnabled(false);
+	}
+	if (HasAuthority())
+	{
+		// The server's draw ends here, whenever the owner's release comes: the release reaches the ability, which looses
+		// nothing from a seat (UVCRangedAttackAbility::Shoot) and ends. Nothing happens when no draw is held.
+		UVCRangedAttackAbility::ReleaseDraw(GetAbilitySystemComponent());
+		// The server's own copy of the aim request (the owner's release may still be on its way), and no reload runs.
+		if (bServerWantsToAim)
+		{
+			bServerWantsToAim = false;
+			UpdateServerAiming();
+		}
+		CancelReload(0.f);
+	}
+	if (bOwner || HasAuthority())
+	{
+		if (UVCMovementComponent* Move = Cast<UVCMovementComponent>(GetCharacterMovement()))
+		{
+			Move->SetSprinting(false);
+		}
+		UnCrouch();
+	}
+}
+
+void AVCCharacterBase::BeginSeatView(UObject* Seat)
+{
+	if (bSeatViewTaken || !Seat || !IsLocallyControlled())
+	{
+		return;
+	}
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!PC)
+	{
+		return;
+	}
+	bSeatViewTaken = true;
+	SeatPromptSeconds = 0.f; // the seat's line at the next tick
+	// The view belongs to the seat (a car's chase camera); a seat that names none leaves it on the character.
+	AActor* View = ICGFSeatInterface::Execute_GetSeatViewTarget(Seat);
+	if (View && View != this)
+	{
+		PC->SetViewTargetWithBlend(View, SeatViewBlendSeconds);
+	}
 }

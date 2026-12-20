@@ -193,7 +193,7 @@ FVCBlockTargets UVCBlockInteractionComponent::ComputeTargets() const
 	AVCCharacterBase* Character = GetCharacter();
 	const UVoxelWorldConfiguration* Config = nullptr;
 	UVoxelChunkManager* ChunkMgr = ResolveVoxelWorld(Character, Config);
-	if (!ChunkMgr || !ShowsBlockFeedback(Config) || Character->IsIncapacitated())
+	if (!ChunkMgr || !ShowsBlockFeedback(Config) || Character->IsIncapacitated() || !Character->MayDoSeated(EVCSeatAction::Edit))
 	{
 		return Out;
 	}
@@ -580,7 +580,7 @@ bool UVCBlockInteractionComponent::BeginBreakOnServer(const FIntVector& VoxelCoo
 		Client_BlockBreakFinished(VoxelCoord, false);
 		return false;
 	};
-	if (!Character || !Character->HasAuthority() || !PC || !ChunkMgr || Character->IsIncapacitated() || !UsesTimedBreaks(Config))
+	if (!Character || !Character->HasAuthority() || !PC || !ChunkMgr || Character->IsIncapacitated() || !Character->MayDoSeated(EVCSeatAction::Edit) || !UsesTimedBreaks(Config))
 	{
 		return Refuse(TEXT("no timed break here"));
 	}
@@ -641,7 +641,7 @@ void UVCBlockInteractionComponent::AdvanceServerBreak(float DeltaSeconds)
 		UE_LOG(LogVoxelCharacter, Verbose, TEXT("Block break at %s cancelled: %s"), *VoxelCoord.ToString(), Why);
 		Client_BlockBreakFinished(VoxelCoord, false);
 	};
-	if (!Character || !PC || !ChunkMgr || Character->IsIncapacitated() || !UsesTimedBreaks(Config))
+	if (!Character || !PC || !ChunkMgr || Character->IsIncapacitated() || !Character->MayDoSeated(EVCSeatAction::Edit) || !UsesTimedBreaks(Config))
 	{
 		Cancel(TEXT("no timed break here"));
 		return;

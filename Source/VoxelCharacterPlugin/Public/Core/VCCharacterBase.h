@@ -11,6 +11,8 @@
 #include "Interfaces/CGFInventoryInterface.h"
 #include "Interfaces/CGFLightBearerInterface.h"
 #include "Interfaces/CGFSeatOccupantInterface.h"
+#include "Interfaces/CGFInteractionSourceInterface.h"
+#include "Core/VCSeatRules.h"
 #include "Types/CGFSeatTypes.h"
 #include "Effects/VCRagdollBuoyancy.h"
 #include "Animation/VCActionMontageComponent.h"
@@ -81,7 +83,8 @@ class VOXELCHARACTERPLUGIN_API AVCCharacterBase : public ACharacter,
 	public ICGFInventoryInterface,
 	public ICGFLightBearerInterface,
 	public IVCAnimatedCharacter,
-	public ICGFSeatOccupantInterface
+	public ICGFSeatOccupantInterface,
+	public ICGFInteractionSourceInterface
 {
 	GENERATED_BODY()
 
@@ -308,6 +311,32 @@ public:
 	/** @return The role of the seat it sits in (State.Seated.Driver or State.Seated.Passenger); no tag when it stands */
 	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Seat")
 	FGameplayTag GetSeatRole() const { return SeatRef.Role; }
+
+	/**
+	 * Whether this kind of action may happen now, by the seat the character is in (D295): everything on foot, what
+	 * VCSeatRules allows the seat's role otherwise. It reads the replicated seat, so the owner's key handler and the
+	 * server's side of the same action agree; it adds to IsIncapacitated and changes nothing about that one.
+	 * @param Action The kind of action
+	 * @return False when the seat refuses it
+	 */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Seat")
+	bool MayDoSeated(EVCSeatAction Action) const;
+
+	/**
+	 * Whether the seat lets this character out now, asked of the seat on this machine (a moving car refuses, D299).
+	 * @param OutWhyNot The seat's reason when it refuses, for the player to read
+	 * @return True when a leave request would be granted; false on foot or while the seat is not on this machine
+	 */
+	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|Seat")
+	bool CanLeaveSeatNow(FText& OutWhyNot) const;
+
+	/** @return The line a seated player reads where the interaction prompt is: "Get out", or the seat's reason for keeping it; empty on foot */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Seat")
+	FText GetSeatPrompt() const;
+
+	// ICGFInteractionSourceInterface: the interaction component asks its owner; a seated character interacts with nothing.
+	virtual UActorComponent* GetInteractionComponent_Implementation() const override;
+	virtual bool IsInteractionRefused_Implementation() const override;
 
 	/**
 	 * Server: out of the seat, whatever the seat's rule about leaving says (dying, the controller going, falling out of
@@ -1750,11 +1779,19 @@ private:
 	FTransform PendingStand;
 	/** Owning client: seconds left to wait for the place to stand after the seat was cleared; 0 = not waiting. */
 	float StandWaitSeconds = 0.f;
+	/** The owning player's view is on what the seat names (BeginSeatView until UndoSeat). */
+	bool bSeatViewTaken = false;
+	/** Seconds until the seat's line is shown again (twice a second: the car's speed changes what it says). */
+	float SeatPromptSeconds = 0.f;
 
 	/** @return The seat object SeatRef names on its owner; null while the owner or the seat is not on this machine */
 	UObject* ResolveSeat() const;
 	/** Movement and collision off, the first half of sitting: all a client can do before its seat's owner arrives. */
 	void HoldForSeat();
+	/** What ends on taking a seat (owner and server): aim, a draw, block, a charged swing, a reload, sprint, crouch, edit mode. */
+	void EndActionsForSeat();
+	/** The owning player's view goes to what the seat names, once this machine controls the character. */
+	void BeginSeatView(UObject* Seat);
 	/**
 	 * Every machine: movement off, collision off, attached to the seat's place, the tags on the server, shown. Where the
 	 * seat is not on this machine yet (a client), the character is held and hidden, and Tick tries again.

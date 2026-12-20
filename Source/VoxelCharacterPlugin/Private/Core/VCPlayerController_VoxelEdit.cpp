@@ -63,6 +63,11 @@ void AVCPlayerController::Server_RequestVoxelModification_Implementation(const F
 		UE_LOG(LogVoxelCharacter, Warning, TEXT("Server_RequestVoxelModification: No pawn"));
 		return;
 	}
+	// A seated player edits nothing (D295): its keys do not ask, and a client that asks all the same is refused here.
+	if (!PawnMayDoSeated(EVCSeatAction::Edit))
+	{
+		return;
+	}
 
 	UVoxelChunkManager* ChunkMgr = UVoxelChunkManager::Find(GetWorld());
 	if (!ChunkMgr || !ChunkMgr->IsInitialized())
@@ -495,6 +500,11 @@ void AVCPlayerController::ToggleCraftingUI()
 	if (bCampsiteOpen)
 	{
 		CloseCampsiteUI();
+		return;
+	}
+	// Nobody crafts from a seat (D295); shutting the panel always works.
+	if (!bCraftingOpen && !PawnMayDoSeated(EVCSeatAction::Craft))
+	{
 		return;
 	}
 	bCraftingOpen = !bCraftingOpen;

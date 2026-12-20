@@ -36,6 +36,7 @@ UVCBlockAbility::UVCBlockAbility()
 	ActivationOwnedTags.AddTag(CGFGameplayTags::State_Blocking);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Dead);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Downed);
+	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Seated); // nobody fights from a seat (D295)
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_GuardBroken);
 }
 

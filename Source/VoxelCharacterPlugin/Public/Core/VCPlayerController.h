@@ -9,6 +9,7 @@
 #include "VCPlayerController.generated.h"
 
 class UVCInputConfig;
+enum class EVCSeatAction : uint8;
 class UInputMappingContext;
 class UUserWidget;
 class UInventoryComponent;
@@ -132,6 +133,31 @@ public:
 	/** @return True while the hand-crafting panel is open. */
 	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|UI")
 	bool IsCraftingUIOpen() const { return bCraftingOpen; }
+
+	/** @return True while the inventory panels are open. */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|UI")
+	bool IsInventoryUIOpen() const { return bInventoryOpen; }
+
+	/** @return True while the world map is open. */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|UI")
+	bool IsWorldMapUIOpen() const { return bWorldMapOpen; }
+
+	/**
+	 * Show a seated player its seat's line where the interaction prompt falls back to ("Get out", or why not yet).
+	 * @param Text The line; empty hides the prompt
+	 */
+	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
+	void ShowSeatPrompt(const FText& Text);
+
+	/** Shut the panels the pawn's seat does not allow (D295): crafting for anyone seated, the inventory and the map for a driver. */
+	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
+	void CloseSeatRefusedPanels();
+
+	/**
+	 * @param Action A kind of action
+	 * @return Whether the pawn's seat allows it now (AVCCharacterBase::MayDoSeated); true with no pawn of ours
+	 */
+	bool PawnMayDoSeated(EVCSeatAction Action) const;
 
 	/** What digging yields (feature 8). None = digging gives nothing. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VoxelCharacter|Gather")
