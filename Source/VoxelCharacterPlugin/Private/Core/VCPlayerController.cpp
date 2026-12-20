@@ -49,6 +49,7 @@
 #if WITH_INTERACTION_PLUGIN
 #include "Subsystems/WorldItemPoolSubsystem.h"
 #include "Actors/WorldItem.h"
+#include "Components/InteractableComponent.h"
 #include "UI/InteractionPromptWidget.h"
 #endif
 
@@ -404,12 +405,12 @@ void AVCPlayerController::ToggleWorldMapUI()
 	UE_LOG(LogVoxelCharacter, Verbose, TEXT("ToggleWorldMapUI: %s"), bWorldMapOpen ? TEXT("Open") : TEXT("Closed"));
 }
 
-void AVCPlayerController::ShowInteractionPrompt(AActor* InteractableActor)
+void AVCPlayerController::ShowInteractionPrompt(UActorComponent* InteractionPoint)
 {
 #if WITH_INTERACTION_PLUGIN
 	if (UInteractionPromptWidget* Prompt = Cast<UInteractionPromptWidget>(InteractionPromptWidget))
 	{
-		Prompt->ShowPromptForActor(InteractableActor);
+		Prompt->ShowPromptForPoint(Cast<UInteractableComponent>(InteractionPoint));
 	}
 #endif
 }
