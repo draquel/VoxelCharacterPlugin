@@ -25,6 +25,7 @@ UVCDodgeAbility::UVCDodgeAbility()
 
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Dead);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Downed);
+	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Seated); // nobody fights from a seat (D295)
 }
 
 float UVCDodgeAbility::GetStaminaCost(EVCMoveKind Kind) const

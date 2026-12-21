@@ -9,6 +9,7 @@
 #include "Combat/VCCombatComponent.h"
 #include "Tags/CGFGameplayTags.h"
 #include "Interfaces/CGFLightBearerInterface.h"
+#include "Interfaces/CGFSeatOccupantInterface.h"
 #include "Utilities/CGFCombatStatics.h"
 #include "VoxelCharacterPlugin.h"
 
@@ -487,7 +488,9 @@ void AVCNPCAIController::Think()
 
 	// Keep a remembered target while it is alive and not too far; otherwise look for a fresh one.
 	AActor* T = Target.Get();
-	if (T && (UCGFCombatStatics::IsActorDead(T) || FVector::Dist(T->GetActorLocation(), MyPawn->GetActorLocation()) > SightRadius * 1.5f))
+	// Somebody who took a seat is given up (D298): its own collision is off, and a car is no target yet.
+	const bool bSeated = T && T->Implements<UCGFSeatOccupantInterface>() && ICGFSeatOccupantInterface::Execute_IsSeated(T);
+	if (T && (bSeated || UCGFCombatStatics::IsActorDead(T) || FVector::Dist(T->GetActorLocation(), MyPawn->GetActorLocation()) > SightRadius * 1.5f))
 	{
 		T = nullptr;
 		Target.Reset();
@@ -599,6 +602,10 @@ AActor* AVCNPCAIController::FindTarget() const
 		if (!UCGFCombatStatics::AreHostile(MyPawn, Other) || UCGFCombatStatics::IsActorDead(Other))
 		{
 			continue;
+		}
+		if (Other->Implements<UCGFSeatOccupantInterface>() && ICGFSeatOccupantInterface::Execute_IsSeated(Other))
+		{
+			continue; // seated: no target (Think)
 		}
 		const float Dist = FVector::Dist(Other->GetActorLocation(), MyPawn->GetActorLocation());
 		const bool bLit = Other->Implements<UCGFLightBearerInterface>()

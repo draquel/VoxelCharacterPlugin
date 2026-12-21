@@ -77,6 +77,8 @@ class VOXELCHARACTERPLUGIN_API AVCNPCAIController : public AAIController
 {
 	GENERATED_BODY()
 
+	friend struct FVCSeatTestAccess; // the seat tests set a remembered target and run one thought
+
 public:
 	AVCNPCAIController();
 

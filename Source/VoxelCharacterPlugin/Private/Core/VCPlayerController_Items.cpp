@@ -117,9 +117,9 @@ void AVCPlayerController::OnSlotClickedFromUI(int32 ClickedSlotIndex, UInventory
 	}
 	else if (HeldSourceType == EVCHeldSource::Equipment)
 	{
-		// Held from equipment, clicked inventory slot — unequip
+		// Held from equipment, clicked inventory slot — unequip (not from a seat, D295: an item picked up before sitting stays where it is)
 #if WITH_EQUIPMENT_PLUGIN
-		if (HeldEquipmentManager)
+		if (HeldEquipmentManager && PawnMayDoSeated(EVCSeatAction::Weapons))
 		{
 			UInventoryComponent* TargetInventory = nullptr;
 			if (APawn* ControlledPawn = GetPawn())
@@ -170,6 +170,11 @@ void AVCPlayerController::OnSlotDoubleClickedFromUI(int32 ClickedSlotIndex, UInv
 void AVCPlayerController::OnEquipmentSlotDoubleClickedFromUI(FGameplayTag SlotTag, UEquipmentManagerComponent* EquipmentManager)
 {
 #if WITH_EQUIPMENT_PLUGIN
+	// A seat allows no equipping or unequipping (D295): the panel's equipment slots take no click.
+	if (!PawnMayDoSeated(EVCSeatAction::Weapons))
+	{
+		return;
+	}
 	if (HeldSourceType != EVCHeldSource::None)
 	{
 		CancelHeldState();
@@ -194,6 +199,10 @@ void AVCPlayerController::OnSlotRightClickedFromUI(int32 ClickedSlotIndex, UInve
 void AVCPlayerController::OnEquipmentSlotClickedFromUI(FGameplayTag SlotTag, UEquipmentManagerComponent* EquipmentManager)
 {
 #if WITH_EQUIPMENT_PLUGIN
+	if (!PawnMayDoSeated(EVCSeatAction::Weapons))
+	{
+		return;
+	}
 	if (HeldSourceType == EVCHeldSource::None)
 	{
 		// Nothing held — check if equipment slot is occupied

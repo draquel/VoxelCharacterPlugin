@@ -176,6 +176,11 @@ void AVCPlayerController::PawnLeavingGame()
 {
 	if (HasAuthority())
 	{
+		// A seated player leaves its seat as it goes, so the seat is free and the place kept is beside the car (D298).
+		if (AVCCharacterBase* Avatar = Cast<AVCCharacterBase>(GetPawn()))
+		{
+			Avatar->ForceLeaveSeat();
+		}
 		if (AVCPlayerState* PS = GetPlayerState<AVCPlayerState>())
 		{
 			PS->CaptureAvatarState();
@@ -190,6 +195,11 @@ void AVCPlayerController::OnUnPossess()
 	// avatar's items / transform / vitals on the player state for the save (feature 9).
 	if (HasAuthority())
 	{
+		// Out of a seat first: a pawn nobody controls does not stay in a car (D298).
+		if (AVCCharacterBase* Avatar = Cast<AVCCharacterBase>(GetPawn()))
+		{
+			Avatar->ForceLeaveSeat();
+		}
 		if (AVCPlayerState* PS = GetPlayerState<AVCPlayerState>())
 		{
 			PS->CaptureAvatarState();
@@ -256,6 +266,11 @@ void AVCPlayerController::SetUIInputMode(UUserWidget* FocusWidget)
 
 void AVCPlayerController::ToggleInventoryUI()
 {
+	// A driver's hands are on the wheel (D295); shutting it always works.
+	if (!bInventoryOpen && !PawnMayDoSeated(EVCSeatAction::InventoryPanel))
+	{
+		return;
+	}
 	bInventoryOpen = !bInventoryOpen;
 
 	if (bInventoryOpen)
@@ -361,6 +376,10 @@ void AVCPlayerController::QuitFromPauseMenu()
 
 void AVCPlayerController::ToggleWorldMapUI()
 {
+	if (!bWorldMapOpen && !PawnMayDoSeated(EVCSeatAction::Map))
+	{
+		return;
+	}
 	bWorldMapOpen = !bWorldMapOpen;
 
 	if (bWorldMapOpen)
@@ -413,6 +432,38 @@ void AVCPlayerController::ShowInteractionPrompt(UActorComponent* InteractionPoin
 		Prompt->ShowPromptForPoint(Cast<UInteractableComponent>(InteractionPoint));
 	}
 #endif
+}
+
+void AVCPlayerController::ShowSeatPrompt(const FText& Text)
+{
+#if WITH_INTERACTION_PLUGIN
+	if (UInteractionPromptWidget* Prompt = Cast<UInteractionPromptWidget>(InteractionPromptWidget))
+	{
+		Prompt->ShowPromptText(Text); // an empty text hides it
+	}
+#endif
+}
+
+void AVCPlayerController::CloseSeatRefusedPanels()
+{
+	if (bCraftingOpen && !PawnMayDoSeated(EVCSeatAction::Craft))
+	{
+		ToggleCraftingUI();
+	}
+	if (bInventoryOpen && !PawnMayDoSeated(EVCSeatAction::InventoryPanel))
+	{
+		ToggleInventoryUI();
+	}
+	if (bWorldMapOpen && !PawnMayDoSeated(EVCSeatAction::Map))
+	{
+		ToggleWorldMapUI();
+	}
+}
+
+bool AVCPlayerController::PawnMayDoSeated(EVCSeatAction Action) const
+{
+	const AVCCharacterBase* Ours = Cast<AVCCharacterBase>(GetPawn());
+	return !Ours || Ours->MayDoSeated(Action);
 }
 
 void AVCPlayerController::HideInteractionPrompt()

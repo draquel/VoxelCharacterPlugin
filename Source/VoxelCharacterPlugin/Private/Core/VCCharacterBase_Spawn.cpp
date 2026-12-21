@@ -572,6 +572,8 @@ void AVCCharacterBase::FellOutOfWorld(const UDamageType& DamageType)
 	{
 		return; // the server decides; the replicated pawn follows
 	}
+	// Out of the world in a seat (the car fell out): out of the seat first, then the path below as on foot (D298).
+	ForceLeaveSeat();
 	const bool bDead = CombatComponent && ICGFDamageableInterface::Execute_IsDead(CombatComponent);
 	if (bIsCorpse || bDead || !GetController())
 	{
@@ -693,6 +695,11 @@ bool AVCCharacterBase::IsOutOfWorld(const FVoxelWorldBounds& Bounds, const FVect
 
 void AVCCharacterBase::FaceRotation(FRotator NewControlRotation, float DeltaTime)
 {
+	// A seated body faces as its seat does; the view turns without it (D298).
+	if (SeatRef.IsSet() || bSeatHeld)
+	{
+		return;
+	}
 	const UCharacterMovementComponent* Move = GetCharacterMovement();
 	// A dodge or a roll holds the facing it started with (the sword moves plan, D170): its root motion runs along it, and
 	// the server replays it that way, the view turned meanwhile or not (in first person both turn the body with it, G256).

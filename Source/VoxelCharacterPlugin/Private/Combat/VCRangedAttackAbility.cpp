@@ -110,6 +110,7 @@ UVCRangedAttackAbility::UVCRangedAttackAbility()
 
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Dead);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Downed);
+	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Seated); // nobody fights from a seat (D295)
 }
 
 bool UVCRangedAttackAbility::HoldsRangedWeapon(const AActor* Avatar)
@@ -370,6 +371,10 @@ bool UVCRangedAttackAbility::Shoot(AActor* Avatar, float DrawSeconds)
 	if (ASC && (ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Dead) || ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Downed)))
 	{
 		return false; // went down holding the draw
+	}
+	if (const AVCCharacterBase* Seated = Cast<AVCCharacterBase>(Avatar); Seated && !Seated->MayDoSeated(EVCSeatAction::Combat))
+	{
+		return false; // took a seat holding the draw (D295)
 	}
 	FVCMainHandRangedWeapon Weapon;
 	if (!FindMainHandRangedWeapon(Avatar, Weapon))

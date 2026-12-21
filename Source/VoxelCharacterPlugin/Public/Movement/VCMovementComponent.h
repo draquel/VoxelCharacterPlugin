@@ -749,6 +749,22 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|Movement|Voxel")
 	bool ResolveTerrainEmbedding();
 
+	/** A seated character takes no movement mode but none: nothing puts its movement back on but its leaving (SetSeated). */
+	virtual void SetMovementMode(EMovementMode NewMovementMode, uint8 NewCustomMode = 0) override;
+
+	/**
+	 * The character sits in a seat or leaves it (D298; AVCCharacterBase calls this on every machine). Seated: no
+	 * movement mode, no velocity, and on the server the owning client's reported place is neither checked nor corrected,
+	 * since the seat carries the character and each machine places it at the seat's place itself. Leaving puts the
+	 * check back as it was and the movement in its default mode.
+	 * @param bInSeated True on sitting down, false on leaving
+	 */
+	void SetSeated(bool bInSeated);
+
+	/** @return True while the character sits in a seat */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Movement")
+	bool IsSeated() const { return bSeated; }
+
 	/**
 	 * True while an edit near the pawn keeps the embed check armed: new collision landing near the pawn then runs
 	 * ResolveTerrainEmbedding. A brush arms it when its sphere comes near the capsule, an edit with no centre (a POI's
@@ -1397,4 +1413,9 @@ protected:
 
 	/** Owner's current stamina, or a negative value when it has no stamina attribute. */
 	float GetOwnerStamina() const;
+
+	/** The character sits in a seat (SetSeated). */
+	bool bSeated = false;
+	/** bIgnoreClientMovementErrorChecksAndCorrection before the seat set it (server). */
+	bool bSeatSavedIgnoreClientErrors = false;
 };

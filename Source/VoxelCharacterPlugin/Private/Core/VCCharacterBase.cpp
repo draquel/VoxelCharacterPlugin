@@ -6,6 +6,7 @@
 #include "Core/VCPlayerState.h"
 #include "Core/VCCharacterAttributeSet.h"
 #include "Core/VCPlayerController.h"
+#include "Interfaces/CGFSeatInterface.h"
 #include "Core/VCGameModeBase.h"
 #include "Core/VCSettings.h"
 #include "Combat/VCCombatComponent.h"
@@ -307,7 +308,8 @@ UAbilitySystemComponent* AVCCharacterBase::GetAbilitySystemComponent() const
 EVCViewMode AVCCharacterBase::GetAnimViewMode() const
 {
 	// The view mode is the owning player's alone (G87): every other machine draws the pawn in third person.
-	return IsLocallyControlled() ? CurrentViewMode : EVCViewMode::ThirdPerson;
+	// A seated body is drawn as in third person to its own player too (D298); the view mode itself is kept.
+	return IsLocallyControlled() && !bSeatHeld ? CurrentViewMode : EVCViewMode::ThirdPerson;
 }
 
 const UVCCombatComponent* AVCCharacterBase::GetAnimCombatComponent() const
@@ -454,6 +456,8 @@ void AVCCharacterBase::BeginPlay()
 
 void AVCCharacterBase::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	EndSeat(EndPlayReason);
+
 	// Unbind from collision manager delegate
 	if (UVoxelCollisionManager* ColMgr = CachedCollisionManager.Get())
 	{
@@ -555,6 +559,8 @@ void AVCCharacterBase::UpdateWeatherEffects()
 void AVCCharacterBase::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	TickSeat(DeltaSeconds);
 
 	// A planet's ragdoll: the pull toward the centre (until the corpse freezes).
 	if (!RagdollGravityDirection.IsZero())
@@ -709,6 +715,7 @@ void AVCCharacterBase::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AVCCharacterBase, bIsCorpse);
+	DOREPLIFETIME(AVCCharacterBase, SeatRef);
 	DOREPLIFETIME(AVCCharacterBase, CorpsePose);
 	DOREPLIFETIME(AVCCharacterBase, CorpseAppearance);
 	DOREPLIFETIME(AVCCharacterBase, bIsAiming);
@@ -978,7 +985,7 @@ AActor* AVCCharacterBase::FindMeleeTargetUnderCrosshair()
 
 bool AVCCharacterBase::TryStartMeleeAttack()
 {
-	if (!CombatComponent || IsIncapacitated())
+	if (!CombatComponent || IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat))
 	{
 		return false;
 	}
@@ -991,7 +998,7 @@ bool AVCCharacterBase::TryStartMeleeAttack()
 
 bool AVCCharacterBase::StartMeleeSwing(bool bSecondary, bool bFreshPress)
 {
-	if (!CombatComponent || IsIncapacitated())
+	if (!CombatComponent || IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat))
 	{
 		return false;
 	}
@@ -1097,7 +1104,7 @@ bool AVCCharacterBase::StartMeleeSwing(bool bSecondary, bool bFreshPress)
 bool AVCCharacterBase::ActivateMeleeSwing(int32 ComboIndex)
 {
 	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
-	if (!ASC || !CombatComponent || IsIncapacitated())
+	if (!ASC || !CombatComponent || IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat))
 	{
 		return false;
 	}
@@ -1110,7 +1117,7 @@ bool AVCCharacterBase::ActivateMeleeSwing(int32 ComboIndex)
 
 void AVCCharacterBase::StartChargedSwing()
 {
-	if (!ActionMontages || !CombatComponent || IsIncapacitated())
+	if (!ActionMontages || !CombatComponent || IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat))
 	{
 		return;
 	}
@@ -1159,7 +1166,7 @@ void AVCCharacterBase::UpdateCharge()
 		return;
 	}
 	// Something stopped the charge's montage (a flinch, a death, a weapon changed): the charge is over, no strike.
-	if (IsIncapacitated() || !ActionMontages->IsChargePlaying())
+	if (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat) || !ActionMontages->IsChargePlaying())
 	{
 		ActionMontages->EndCharge();
 		return;
@@ -1201,7 +1208,7 @@ void AVCCharacterBase::ApplyChargeChange(EVCChargeChange Change)
 		// request later plays the first attack. On a machine that is owner and server the owner's charge is this one.
 		if (!IsLocallyControlled())
 		{
-			if (IsIncapacitated() || !ActionMontages->CanStartCharge())
+			if (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat) || !ActionMontages->CanStartCharge())
 			{
 				UE_LOG(LogVoxelCharacter, Verbose, TEXT("%s: the charge refused on the server"), *GetName());
 				return;
@@ -1227,7 +1234,7 @@ bool AVCCharacterBase::TryStartRangedAttack()
 	{
 		return false;
 	}
-	if (bDrawingRangedWeapon || !CombatComponent || IsIncapacitated())
+	if (bDrawingRangedWeapon || !CombatComponent || IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat))
 	{
 		return true;
 	}
@@ -1331,7 +1338,7 @@ void AVCCharacterBase::SetWantsToAim(bool bWantsToAim)
 		return;
 	}
 	// Nothing to aim without a ranged weapon; a release always lands (the weapon may have gone meanwhile).
-	if (bWantsToAim && (IsIncapacitated() || !UVCRangedAttackAbility::HoldsRangedWeapon(this)))
+	if (bWantsToAim && (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat) || !UVCRangedAttackAbility::HoldsRangedWeapon(this)))
 	{
 		bWantsToAim = false;
 	}
@@ -1355,7 +1362,7 @@ void AVCCharacterBase::SetWantsToAim(bool bWantsToAim)
 void AVCCharacterBase::Server_SetWantsToAim_Implementation(bool bWantsToAim)
 {
 	// The server's own check: a ranged weapon in hand, the character able.
-	bServerWantsToAim = bWantsToAim && !IsIncapacitated() && UVCRangedAttackAbility::HoldsRangedWeapon(this);
+	bServerWantsToAim = bWantsToAim && !IsIncapacitated() && MayDoSeated(EVCSeatAction::Combat) && UVCRangedAttackAbility::HoldsRangedWeapon(this);
 	UpdateServerAiming();
 }
 
@@ -1469,6 +1476,9 @@ void AVCCharacterBase::ShareOwnAction(EVCAnimAction Action)
 
 void AVCCharacterBase::Incapacitate()
 {
+	// Down or dead in a seat: out of it first, at the place the seat gives, whatever the seat's rule about leaving (D298).
+	ForceLeaveSeat();
+
 	// Down or dead: the string is empty and no reload runs (D101).
 	if (HasAuthority())
 	{
@@ -2047,7 +2057,8 @@ void AVCCharacterBase::ReleaseBlendNearClip()
 
 void AVCCharacterBase::UpdateMeshVisibility()
 {
-	const bool bIsLocalFP = IsLocallyControlled() && CurrentViewMode == EVCViewMode::FirstPerson;
+	// Seated, the body is shown to its own player whatever the view mode (D298): it is looked at from the seat's view.
+	const bool bIsLocalFP = IsLocallyControlled() && CurrentViewMode == EVCViewMode::FirstPerson && !bSeatHeld;
 
 	if (GetMesh())
 	{
@@ -2183,7 +2194,7 @@ void AVCCharacterBase::Server_DropItemInSlot_Implementation(int32 SlotIndex, int
 bool AVCCharacterBase::DropItemInSlot(int32 SlotIndex, int32 Count)
 {
 #if WITH_INVENTORY_PLUGIN && WITH_INTERACTION_PLUGIN
-	if (!HasAuthority() || !InventoryComponent || Count <= 0)
+	if (!HasAuthority() || !InventoryComponent || Count <= 0 || !MayDoSeated(EVCSeatAction::Drop))
 	{
 		return false;
 	}
@@ -2369,7 +2380,7 @@ void AVCCharacterBase::UpdateEquipmentVisualVisibility()
 	{
 		return;
 	}
-	const bool bIsLocalFP = IsLocallyControlled() && CurrentViewMode == EVCViewMode::FirstPerson;
+	const bool bIsLocalFP = IsLocallyControlled() && CurrentViewMode == EVCViewMode::FirstPerson && !bSeatHeld;
 	for (FEquipmentSlot& Slot : EquipmentManager->EquipmentSlots)
 	{
 		if (!Slot.AttachedVisualComponent)
@@ -2382,6 +2393,9 @@ void AVCCharacterBase::UpdateEquipmentVisualVisibility()
 			const bool bOnBody = Visual->GetAttachParent() == GetMesh();
 			Visual->SetOwnerNoSee(bIsLocalFP && bOnBody);
 			Visual->bCastHiddenShadow = bIsLocalFP && bOnBody;
+			// Seated, nothing is shown in the hands, on any machine (D298); what hangs on the body stays.
+			const bool bInHand = Slot.SlotTag == CGFGameplayTags::Equipment_Slot_MainHand || Slot.SlotTag == CGFGameplayTags::Equipment_Slot_OffHand;
+			Visual->SetHiddenInGame(bSeatHeld && bInHand);
 		}
 	}
 #endif
@@ -2942,6 +2956,10 @@ void AVCCharacterBase::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 
 void AVCCharacterBase::Input_Move(const FInputActionValue& Value)
 {
+	if (!MayDoSeated(EVCSeatAction::Move))
+	{
+		return;
+	}
 	const FVector2D MoveInput = Value.Get<FVector2D>();
 	if (Controller)
 	{
@@ -2970,12 +2988,25 @@ void AVCCharacterBase::Input_Move(const FInputActionValue& Value)
 void AVCCharacterBase::Input_Look(const FInputActionValue& Value)
 {
 	const FVector2D LookInput = Value.Get<FVector2D>();
+	if (SeatRef.IsSet())
+	{
+		// Seated, the view is the seat's (D298): the look turns it, not the controller.
+		if (UObject* Seat = ResolveSeat())
+		{
+			ICGFSeatInterface::Execute_AddSeatLook(Seat, this, LookInput);
+		}
+		return;
+	}
 	AddControllerYawInput(LookInput.X);
 	AddControllerPitchInput(LookInput.Y);
 }
 
 void AVCCharacterBase::Input_Jump(const FInputActionValue& Value)
 {
+	if (!MayDoSeated(EVCSeatAction::Move))
+	{
+		return;
+	}
 	Jump();
 	// Held, the jump key also rises while swimming (Jump's own flag lasts one frame).
 	if (UVCMovementComponent* Movement = Cast<UVCMovementComponent>(GetCharacterMovement()))
@@ -2997,7 +3028,7 @@ void AVCCharacterBase::Input_StartSprint(const FInputActionValue& Value)
 {
 	if (UVCMovementComponent* Movement = Cast<UVCMovementComponent>(GetCharacterMovement()))
 	{
-		Movement->SetSprinting(!IsIncapacitated());
+		Movement->SetSprinting(!IsIncapacitated() && MayDoSeated(EVCSeatAction::Move));
 	}
 }
 
@@ -3011,7 +3042,7 @@ void AVCCharacterBase::Input_StopSprint(const FInputActionValue& Value)
 
 void AVCCharacterBase::Input_StartCrouch(const FInputActionValue& Value)
 {
-	if (!IsIncapacitated())
+	if (!IsIncapacitated() && MayDoSeated(EVCSeatAction::Move))
 	{
 		Crouch();
 	}
@@ -3024,6 +3055,20 @@ void AVCCharacterBase::Input_StopCrouch(const FInputActionValue& Value)
 
 void AVCCharacterBase::Input_Interact(const FInputActionValue& Value)
 {
+	if (SeatRef.IsSet())
+	{
+		// Seated, the key is the way out (D299). The seat is asked here first: a refusal costs no trip to the server.
+		FText WhyNot;
+		if (CanLeaveSeatNow(WhyNot))
+		{
+			Server_RequestLeaveSeat();
+		}
+		else if (AVCPlayerController* PC = Cast<AVCPlayerController>(GetController()); PC && !WhyNot.IsEmpty())
+		{
+			PC->ShowToast(WhyNot, 2.0f);
+		}
+		return;
+	}
 #if WITH_INTERACTION_PLUGIN
 	if (InteractionComponent)
 	{
@@ -3036,6 +3081,10 @@ void AVCCharacterBase::Input_Interact(const FInputActionValue& Value)
 
 void AVCCharacterBase::Input_ToggleView(const FInputActionValue& Value)
 {
+	if (!MayDoSeated(EVCSeatAction::ViewToggle))
+	{
+		return;
+	}
 	SetViewMode(CurrentViewMode == EVCViewMode::FirstPerson
 		? EVCViewMode::ThirdPerson
 		: EVCViewMode::FirstPerson);
@@ -3050,7 +3099,7 @@ void AVCCharacterBase::PressPrimaryAction()
 {
 	// Priority chain: GAS ability -> [edit mode only] equipped item action -> voxel dig -> fallback
 	// Behind a raised guard nothing else happens (D94), nor behind one kept for the attack's recovery (D172): lower it first.
-	if (IsIncapacitated() || IsGuardHeld())
+	if (IsIncapacitated() || IsGuardHeld() || (!MayDoSeated(EVCSeatAction::Combat) && !MayDoSeated(EVCSeatAction::Edit)))
 	{
 		return;
 	}
@@ -3154,7 +3203,7 @@ void AVCCharacterBase::Input_SecondaryAction(const FInputActionValue& Value)
 void AVCCharacterBase::PressSecondaryAction()
 {
 	// Priority chain: aim a ranged weapon (held) -> raise a shield (held) -> [edit mode only] voxel place
-	if (IsIncapacitated())
+	if (IsIncapacitated() || (!MayDoSeated(EVCSeatAction::Combat) && !MayDoSeated(EVCSeatAction::Edit)))
 	{
 		return;
 	}
@@ -3202,7 +3251,7 @@ void AVCCharacterBase::PressSecondaryAttack()
 {
 	// As the primary's swing (PressPrimaryAction): nothing behind a raised guard (D94: RMB keeps it), while a weapon comes
 	// out or goes back, or in edit mode; a melee weapon with a secondary branch swings it (D166), at a target or the air.
-	if (IsIncapacitated() || IsGuardHeld() || bEditModeEnabled)
+	if (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat) || IsGuardHeld() || bEditModeEnabled)
 	{
 		return;
 	}
@@ -3358,6 +3407,10 @@ void AVCCharacterBase::Input_ScrollHotbar(const FInputActionValue& Value)
 
 void AVCCharacterBase::Input_Drop(const FInputActionValue& Value)
 {
+	if (!MayDoSeated(EVCSeatAction::Drop))
+	{
+		return;
+	}
 	RequestDropActiveItem(1);
 }
 
@@ -3378,7 +3431,8 @@ void AVCCharacterBase::Input_ToggleEditMode(const FInputActionValue& Value)
 
 void AVCCharacterBase::SetEditModeEnabled(bool bEnabled)
 {
-	if (bEditModeEnabled == bEnabled)
+	// A seat allows no edit mode (D295): the key and the console command both come through here; turning it off always works.
+	if (bEditModeEnabled == bEnabled || (bEnabled && !MayDoSeated(EVCSeatAction::Edit)))
 	{
 		return;
 	}
@@ -3443,7 +3497,7 @@ bool AVCCharacterBase::EquipHotbarItem(int32 HotbarSlot)
 bool AVCCharacterBase::UnequipSlotToInventory(FGameplayTag SlotTag)
 {
 #if WITH_INVENTORY_PLUGIN && WITH_EQUIPMENT_PLUGIN
-	if (!InventoryComponent || !EquipmentManager || !SlotTag.IsValid())
+	if (!InventoryComponent || !EquipmentManager || !SlotTag.IsValid() || !MayDoSeated(EVCSeatAction::Weapons))
 	{
 		return false;
 	}
@@ -3514,6 +3568,11 @@ bool AVCCharacterBase::UseItemInSlot(int32 SlotIndex)
 	UItemDefinition* Def = ItemDB ? ItemDB->GetDefinition(Item.ItemDefinitionId) : nullptr;
 	if (const UItemFragment_Placeable* Placeable = Def ? Def->FindFragment<UItemFragment_Placeable>() : nullptr)
 	{
+		// Nothing is placed from a seat (D295).
+		if (!MayDoSeated(EVCSeatAction::UseOther))
+		{
+			return false;
+		}
 		// The owner learns of a placement or a use from the server (it may be refused), so everyone plays it from here.
 		const bool bPlaced = TryPlaceItem(SlotIndex, Item, *Placeable);
 		if (bPlaced && ActionMontages)
@@ -3525,6 +3584,11 @@ bool AVCCharacterBase::UseItemInSlot(int32 SlotIndex)
 	const UItemFragment_Consumable* Consumable = Def ? Def->FindFragment<UItemFragment_Consumable>() : nullptr;
 	if (!Consumable)
 	{
+		// Nothing is equipped from a seat (D295).
+		if (!MayDoSeated(EVCSeatAction::UseOther))
+		{
+			return false;
+		}
 #if WITH_EQUIPMENT_PLUGIN
 		// Hotbar option C (QA R18): using gear equips it, swapping out whatever held that slot.
 		const UItemFragment_Equipment* EquipFrag = Def ? Def->FindFragment<UItemFragment_Equipment>() : nullptr;
@@ -3563,6 +3627,11 @@ bool AVCCharacterBase::UseItemInSlot(int32 SlotIndex)
 		return false;
 	}
 
+	// What is eaten or drunk: a passenger's hands are free for it, a driver's are not (D295).
+	if (!MayDoSeated(EVCSeatAction::Consume))
+	{
+		return false;
+	}
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (const double* ReadyAt = ConsumableReadyTime.Find(Item.ItemDefinitionId))
 	{
@@ -3717,6 +3786,8 @@ void AVCCharacterBase::ApplyPendingSaveState()
 	{
 		return;
 	}
+	// A save loaded on a seated character places it: out of the seat first (D298).
+	ForceLeaveSeat();
 
 #if WITH_INVENTORY_PLUGIN
 	if (PS->bHasPendingItemSnapshot)
