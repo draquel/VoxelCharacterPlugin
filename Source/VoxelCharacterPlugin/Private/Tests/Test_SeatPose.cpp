@@ -24,6 +24,8 @@
 #include "Engine/StaticMeshActor.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Interfaces/CGFSeatOccupantInterface.h"
+#include "UObject/StrongObjectPtr.h"
+#include "UObject/UObjectGlobals.h"
 
 #if WITH_AUTOMATION_TESTS
 
@@ -49,8 +51,10 @@ bool FVCSeatPoseInputTest::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
-	// An anim instance of the character's mesh, updated by hand: the game thread's half, then the worker's.
-	UVCAnimInstance* Anim = NewObject<UVCAnimInstance>(Player->GetMesh());
+	// An anim instance of the character's mesh, updated by hand: the game thread's half, then the worker's. Nothing
+	// refers to it but this test, so the test holds it against a collection.
+	const TStrongObjectPtr<UVCAnimInstance> AnimHeld(NewObject<UVCAnimInstance>(Player->GetMesh()));
+	UVCAnimInstance* Anim = AnimHeld.Get();
 	const auto Update = [Anim](int32 Times)
 	{
 		for (int32 Index = 0; Index < Times; ++Index)
@@ -61,6 +65,9 @@ bool FVCSeatPoseInputTest::RunTest(const FString& Parameters)
 	};
 	Tick(W.World, 60);
 	TestTrue(TEXT("The player stands on the floor"), Player->GetCharacterMovement()->IsMovingOnGround());
+	// A world's ticks collect garbage on the engine's own time, so in a long run of tests they can do it here: the
+	// test collects once itself, and what it made and holds has to be held against that.
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
 
 	Update(120);
 	TestFalse(TEXT("On foot: not seated"), Anim->bIsSeated);
@@ -73,7 +80,8 @@ bool FVCSeatPoseInputTest::RunTest(const FString& Parameters)
 
 	// A seat with a pose: the instance is given it at the next update, and every one of the five weights is zero at once
 	// (the body is put in its seat in one step; nothing of the standing body is eased out over the sitting one).
-	UAnimSequence* Pose = NewObject<UAnimSequence>(GetTransientPackage());
+	const TStrongObjectPtr<UAnimSequence> PoseHeld(NewObject<UAnimSequence>(GetTransientPackage()));
+	UAnimSequence* Pose = PoseHeld.Get();
 	UVCTestSeat* Seat = SpawnSeat(W.World, Start + FVector(500.0, 0.0, 0.0));
 	Seat->Pose = Pose;
 	TestTrue(TEXT("The player takes the seat"), ICGFSeatOccupantInterface::Execute_EnterSeat(Player, Seat));
