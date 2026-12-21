@@ -33,6 +33,7 @@
 #include "VoxelWorldConfiguration.h"
 #include "VoxelCoordinates.h"
 #include "VoxelCharacterPlugin.h"
+#include "UI/VCItemClicks.h"
 
 #if WITH_INVENTORY_PLUGIN
 #include "Components/InventoryComponent.h"
@@ -90,42 +91,39 @@ void AVCPlayerController::BindSlotClickDelegates()
 void AVCPlayerController::OnSlotClickedFromUI(int32 ClickedSlotIndex, UInventoryComponent* Inventory)
 {
 #if WITH_INVENTORY_PLUGIN
-	if (HeldSourceType == EVCHeldSource::None)
+	// What the click does is decided by VCItemClicks from what is held and which panel the slot is in.
+	UInventoryComponent* OwnInventory = nullptr;
+	if (const APawn* ControlledPawn = GetPawn())
 	{
-		// Nothing held — check if clicked slot has an item
-		if (Inventory)
-		{
-			const FItemInstance Item = Inventory->GetItemInSlot(ClickedSlotIndex);
-			if (Item.IsValid())
-			{
-				EnterHeldState(ClickedSlotIndex, Inventory);
-			}
-		}
+		OwnInventory = ControlledPawn->FindComponentByClass<UInventoryComponent>();
 	}
-	else if (HeldSourceType == EVCHeldSource::Inventory)
+	VCItemClicks::FHeld Held;
+	Held.Source = HeldSourceType;
+	Held.Inventory = HeldInventory;
+	Held.Slot = HeldSlotIndex;
+	VCItemClicks::FClick Click;
+	Click.Inventory = Inventory;
+	Click.Slot = ClickedSlotIndex;
+	Click.bSlotHasItem = Inventory && Inventory->GetItemInSlot(ClickedSlotIndex).IsValid();
+	const VCItemClicks::FResult Decision = VCItemClicks::Decide(Held, Click, OwnInventory, nullptr);
+
+	switch (Decision.Action)
 	{
-		if (ClickedSlotIndex == HeldSlotIndex && Inventory == HeldInventory)
-		{
-			// Clicked same slot — cancel
-			CancelHeldState();
-		}
-		else
-		{
-			// Held inventory + clicked different inventory slot — swap
-			ExecuteSwapAndClearHeld(ClickedSlotIndex);
-		}
-	}
-	else if (HeldSourceType == EVCHeldSource::Equipment)
+	case VCItemClicks::EAction::None:
+		break;
+	case VCItemClicks::EAction::PickUp:
+		EnterHeldState(ClickedSlotIndex, Inventory);
+		break;
+	case VCItemClicks::EAction::SwapOwnSlots:
+		ExecuteSwapAndClearHeld(Decision.ToSlot);
+		break;
+	case VCItemClicks::EAction::UnequipToInventory:
 	{
-		// Held from equipment, clicked inventory slot — unequip (not from a seat, D295: an item picked up before sitting stays where it is)
+		// Held from equipment, clicked inventory slot: unequip (not from a seat, D295: an item picked up before sitting stays where it is)
 #if WITH_EQUIPMENT_PLUGIN
 		if (HeldEquipmentManager && PawnMayDoSeated(EVCSeatAction::Weapons))
 		{
-			UInventoryComponent* TargetInventory = nullptr;
-			if (APawn* ControlledPawn = GetPawn())
-			{
-				TargetInventory = ControlledPawn->FindComponentByClass<UInventoryComponent>();
-			}
+			UInventoryComponent* TargetInventory = OwnInventory;
 
 			if (TargetInventory)
 			{
@@ -147,6 +145,12 @@ void AVCPlayerController::OnSlotClickedFromUI(int32 ClickedSlotIndex, UInventory
 		}
 #endif
 		CancelHeldState();
+		break;
+	}
+	default:
+		// PutBack, and what only a container's panel leads to.
+		CancelHeldState();
+		break;
 	}
 #endif
 }
@@ -160,7 +164,7 @@ void AVCPlayerController::OnSlotDoubleClickedFromUI(int32 ClickedSlotIndex, UInv
 		CancelHeldState();
 	}
 	AVCCharacterBase* VCChar = Cast<AVCCharacterBase>(GetPawn());
-	if (VCChar && Inventory && Inventory == VCChar->FindComponentByClass<UInventoryComponent>())
+	if (VCChar && VCItemClicks::UsesOnDoubleClick(Inventory, VCChar->FindComponentByClass<UInventoryComponent>()))
 	{
 		VCChar->RequestUseItemInSlot(ClickedSlotIndex);
 	}

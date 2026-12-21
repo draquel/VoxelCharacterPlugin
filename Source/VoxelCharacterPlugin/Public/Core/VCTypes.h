@@ -310,6 +310,17 @@ enum class EVCChargeChange : uint8
 	Stop,
 };
 
+/** Where the item on the inventory screen's cursor came from (VCItemClicks). */
+enum class EVCHeldSource : uint8
+{
+	/** Nothing is held. */
+	None,
+	/** A slot of an inventory: the player's own or an open container's. */
+	Inventory,
+	/** An equipment slot. */
+	Equipment,
+};
+
 /** The carried light changed (feature 7): lit / dark, fuel seconds left and capacity (0 / 0 when it needs no fuel). */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FOnVCCarriedLightChanged, bool, bLit, float, FuelSeconds, float, MaxFuel);
 

@@ -508,10 +508,7 @@ private:
 
 	// --- Click-to-move item management ---
 
-	/** Distinguishes whether the held slot is from inventory or equipment. */
-	enum class EVCHeldSource : uint8 { None, Inventory, Equipment };
-
-	/** Current held source type. */
+	/** Whether the held slot is an inventory's or an equipment slot (EVCHeldSource, VCTypes.h). */
 	EVCHeldSource HeldSourceType = EVCHeldSource::None;
 
 	/** The slot index currently held/grabbed (-1 = nothing held). Inventory source only. */
