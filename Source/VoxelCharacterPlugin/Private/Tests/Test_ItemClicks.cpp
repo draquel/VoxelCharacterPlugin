@@ -4,8 +4,16 @@
 
 #if WITH_AUTOMATION_TESTS && WITH_INVENTORY_PLUGIN
 
+#include "Components/ContainerComponent.h"
 #include "Components/InventoryComponent.h"
+#include "Engine/LocalPlayer.h"
+#include "Interfaces/CGFSeatOccupantInterface.h"
+#include "Testing/VCTestWorld.h"
+#include "Types/CGFItemTypes.h"
+#include "UI/InventoryPanelWidget.h"
+#include "UI/VCContainerWidget.h"
 #include "UI/VCItemClicks.h"
+#include "VCSeatTestSupport.h"
 
 // What a click on an inventory slot does (VCItemClicks::Decide): the player's own inventory alone, as it was before a
 // container could be open, then with a container's panel beside it. The decision compares inventories and slots and
@@ -154,6 +162,270 @@ bool FVCItemClicksStaleContainerTest::RunTest(const FString& Parameters)
 	Is(*this, TEXT("Nothing held, an item of an inventory that is neither"), Decide(Nothing(), ClickOn(I.Other, 4, true), I.Own, I.Container), EAction::None);
 	// The player's pawn is gone (no own inventory): nothing to swap.
 	Is(*this, TEXT("Held from an inventory, no own inventory"), Decide(HeldFrom(I.Other, 3), ClickOn(I.Other, 4, true), nullptr, nullptr), EAction::PutBack);
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// The container screen (AVCPlayerController::OpenContainerUI): a player with a local controller in a world that has
+// begun play, standalone, so this machine is the server and the player's own. A chest 1.5 m away is opened by the
+// server's call, and the screen follows the notice the player's inventory gets. The world has no viewport: a widget
+// is made and bound but not drawn, and the engine says so in a warning each time one is added.
+// ---------------------------------------------------------------------------
+namespace VCContainerScreenTests
+{
+	struct FScreen
+	{
+		VCTesting::FPlayWorld W;
+		AVCCharacterBase* Player = nullptr;
+		AVCPlayerController* Controller = nullptr;
+		UInventoryComponent* Bag = nullptr;
+		AActor* ChestActor = nullptr;
+		UInventoryComponent* ChestInventory = nullptr;
+		UContainerComponent* Chest = nullptr;
+
+		FScreen(FAutomationTestBase& Test, const TCHAR* WorldName)
+			: W(WorldName, true)
+		{
+			Test.AddExpectedMessage(TEXT("No game viewport was found"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, -1);
+			Player = VCSeatTests::SpawnPlayer(W.World, VCSeatTests::Start);
+			Controller = Player ? Cast<AVCPlayerController>(Player->GetController()) : nullptr;
+			if (!Controller)
+			{
+				return;
+			}
+			// A widget is made for a local player.
+			ULocalPlayer* LocalPlayer = NewObject<ULocalPlayer>(GEngine);
+			LocalPlayer->PlayerController = Controller;
+			Controller->Player = LocalPlayer;
+			Bag = Player->FindComponentByClass<UInventoryComponent>();
+
+			ChestActor = W.World->SpawnActor<AActor>();
+			USceneComponent* Root = NewObject<USceneComponent>(ChestActor, TEXT("Root"));
+			ChestActor->SetRootComponent(Root);
+			Root->RegisterComponent();
+			ChestActor->SetActorLocation(VCSeatTests::Start + FVector(150.0, 0.0, 0.0));
+			ChestInventory = NewObject<UInventoryComponent>(ChestActor, TEXT("ChestInventory"));
+			ChestInventory->MaxSlots = 4;
+			ChestInventory->RegisterComponent();
+			Chest = NewObject<UContainerComponent>(ChestActor, TEXT("Chest"));
+			Chest->DisplayName = FText::FromString(TEXT("Chest"));
+			Chest->SetInventory(ChestInventory);
+			Chest->RegisterComponent();
+		}
+
+		bool IsValid() const { return Controller && Bag && Chest && ChestInventory->GetSlotCount() == 4; }
+
+		/** Puts a new item in a slot, as the server would. */
+		FGuid Place(UInventoryComponent* Inventory, int32 Slot)
+		{
+			FItemInstance Item;
+			Item.InstanceId = FGuid::NewGuid();
+			Item.ItemDefinitionId = FPrimaryAssetId(TEXT("ItemDefinition"), TEXT("ContainerScreenOre"));
+			Item.StackCount = 1;
+			FInventorySlot& S = Inventory->InventorySlots.Items[Slot];
+			S.Item = Item;
+			S.bIsOccupied = true;
+			return Item.InstanceId;
+		}
+	};
+}
+
+VC_CLICK_TEST(FVCItemClicksTitleTest, "Title")
+bool FVCItemClicksTitleTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("A trunk with 4 of 12 slots filled"), UVCContainerWidget::MakeTitle(FText::FromString(TEXT("Trunk")), 4, 12).ToString(), FString(TEXT("Trunk  4 / 12")));
+	TestEqual(TEXT("An empty chest"), UVCContainerWidget::MakeTitle(FText::FromString(TEXT("Chest")), 0, 4).ToString(), FString(TEXT("Chest  0 / 4")));
+	return true;
+}
+
+VC_CLICK_TEST(FVCItemClicksRefusalTextTest, "RefusalText")
+bool FVCItemClicksRefusalTextTest::RunTest(const FString& Parameters)
+{
+	using namespace VCItemClicks;
+	const FString NoRoom(TEXT("No room"));
+	for (const bool bOpen : { true, false })
+	{
+		TestEqual(TEXT("No space"), RefusalText(EInventoryOperationResult::InsufficientSpace, bOpen).ToString(), NoRoom);
+		TestEqual(TEXT("A full stack"), RefusalText(EInventoryOperationResult::StackFull, bOpen).ToString(), NoRoom);
+		TestEqual(TEXT("An occupied slot"), RefusalText(EInventoryOperationResult::SlotOccupied, bOpen).ToString(), NoRoom);
+		TestEqual(TEXT("The filter"), RefusalText(EInventoryOperationResult::FilterRejected, bOpen).ToString(), FString(TEXT("That cannot go in there")));
+		TestTrue(TEXT("An item that is gone: nothing to say"), RefusalText(EInventoryOperationResult::ItemNotFound, bOpen).IsEmpty());
+		TestTrue(TEXT("A success: nothing to say"), RefusalText(EInventoryOperationResult::Success, bOpen).IsEmpty());
+	}
+	TestEqual(TEXT("Not allowed, no container open"), RefusalText(EInventoryOperationResult::NotAuthorized, false).ToString(), FString(TEXT("It is closed")));
+	TestTrue(TEXT("Not allowed with the container open: nothing to say"), RefusalText(EInventoryOperationResult::NotAuthorized, true).IsEmpty());
+	TestEqual(TEXT("A click that cannot be carried out"), RefuseText().ToString(), FString(TEXT("That cannot go in there")));
+	return true;
+}
+
+VC_CLICK_TEST(FVCItemClicksOtherScreensTest, "OtherScreens")
+bool FVCItemClicksOtherScreensTest::RunTest(const FString& Parameters)
+{
+	using namespace VCContainerScreenTests;
+	FScreen S(*this, TEXT("VCContainerOtherScreens"));
+	if (!TestTrue(TEXT("The player, its inventory and the chest"), S.IsValid()))
+	{
+		return true;
+	}
+
+	// The plain inventory screen gives way, with the player's panel left up.
+	S.Controller->ToggleInventoryUI();
+	TestTrue(TEXT("The inventory screen is open"), S.Controller->IsInventoryUIOpen());
+	TestTrue(TEXT("The server opens the chest"), S.Chest->TryOpen(S.Player));
+	if (!TestTrue(TEXT("The container screen is open"), S.Controller->IsContainerUIOpen()))
+	{
+		return true;
+	}
+	TestFalse(TEXT("The plain inventory screen is not"), S.Controller->IsInventoryUIOpen());
+	const UVCContainerWidget* Widget = Cast<UVCContainerWidget>(S.Controller->GetContainerWidget());
+	if (TestNotNull(TEXT("The container's panel"), Widget) && TestNotNull(TEXT("Its slots"), Widget->GetPanel()))
+	{
+		TestEqual(TEXT("Its slots are the chest's"), Widget->GetPanel()->GetSlotWidgetCount(), 4);
+		TestEqual(TEXT("Its title"), Widget->GetTitle().ToString(), FString(TEXT("Chest  0 / 4")));
+		TestEqual(TEXT("The title is on the panel"), Widget->GetPanel()->GetShownTitle().ToString(), FString(TEXT("Chest  0 / 4")));
+		S.Place(S.ChestInventory, 1);
+		S.ChestInventory->OnInventoryChanged.Broadcast();
+		TestEqual(TEXT("The title follows what is in it"), Widget->GetTitle().ToString(), FString(TEXT("Chest  1 / 4")));
+	}
+
+	// The inventory key closes the container and opens nothing.
+	S.Controller->ToggleInventoryUI();
+	TestFalse(TEXT("The inventory key closed the container screen"), S.Controller->IsContainerUIOpen());
+	TestFalse(TEXT("And did not open the inventory screen"), S.Controller->IsInventoryUIOpen());
+	TestEqual(TEXT("The server closed the chest"), S.Chest->GetOpenCount(), 0);
+
+	// The crafting and campsite panels close.
+	S.Controller->ToggleCraftingUI();
+	TestTrue(TEXT("The crafting panel is open"), S.Controller->IsCraftingUIOpen());
+	S.Chest->TryOpen(S.Player);
+	TestTrue(TEXT("Over crafting: the container screen is open"), S.Controller->IsContainerUIOpen());
+	TestFalse(TEXT("The crafting panel closed"), S.Controller->IsCraftingUIOpen());
+	S.Controller->CloseContainerUI(true);
+	TestEqual(TEXT("Closed by the player: the server closed the chest"), S.Chest->GetOpenCount(), 0);
+
+	S.Controller->OpenCampsiteUI(S.ChestActor);
+	TestTrue(TEXT("The campsite panel is open"), S.Controller->IsCampsiteUIOpen());
+	S.Chest->TryOpen(S.Player);
+	TestTrue(TEXT("Over the campsite: the container screen is open"), S.Controller->IsContainerUIOpen());
+	TestFalse(TEXT("The campsite panel closed"), S.Controller->IsCampsiteUIOpen());
+
+	// The server closes it: the screen goes, and nothing is asked of the server.
+	S.Chest->Close(S.Player);
+	TestFalse(TEXT("Closed by the server: the screen is gone"), S.Controller->IsContainerUIOpen());
+
+	// An item on the cursor is put back when a container opens.
+	S.Place(S.Bag, 9);
+	S.Controller->ToggleInventoryUI();
+	S.Controller->ClickInventorySlot(9, S.Bag, false);
+	TestTrue(TEXT("An item is on the cursor"), S.Controller->IsItemHeld());
+	S.Chest->TryOpen(S.Player);
+	TestTrue(TEXT("The container screen is open"), S.Controller->IsContainerUIOpen());
+	TestFalse(TEXT("The item went back"), S.Controller->IsItemHeld());
+	TestTrue(TEXT("It is where it was"), S.Bag->GetItemInSlot(9).IsValid());
+
+	// Hidden without telling the server (the server's own close arrived): a held mark is cleared, nothing is moved.
+	S.Controller->ClickInventorySlot(1, S.ChestInventory, false);
+	TestTrue(TEXT("A chest item is on the cursor"), S.Controller->IsItemHeld());
+	S.Controller->CloseContainerUI(false);
+	TestFalse(TEXT("The held mark is cleared"), S.Controller->IsItemHeld());
+	TestTrue(TEXT("The item is in the chest"), S.ChestInventory->GetItemInSlot(1).IsValid());
+	TestEqual(TEXT("The server was not asked: the chest is open still"), S.Chest->GetOpenCount(), 1);
+	S.Chest->Close(S.Player);
+
+	// A driver's screen does not open, and the server closes the container again (D295).
+	UVCTestSeat* Seat = VCSeatTests::SpawnSeat(S.W.World, VCSeatTests::Start + FVector(100.0, 0.0, 0.0), CGFGameplayTags::State_Seated_Driver);
+	TestTrue(TEXT("The player takes the wheel"), Seat && ICGFSeatOccupantInterface::Execute_EnterSeat(S.Player, Seat));
+	TestFalse(TEXT("At the wheel the chest does not stay open"), S.Chest->TryOpen(S.Player));
+	TestFalse(TEXT("A driver's container screen does not open"), S.Controller->IsContainerUIOpen());
+	TestEqual(TEXT("And the server has it closed"), S.Chest->GetOpenCount(), 0);
+	return true;
+}
+
+VC_CLICK_TEST(FVCItemClicksMovesTest, "Moves")
+bool FVCItemClicksMovesTest::RunTest(const FString& Parameters)
+{
+	using namespace VCContainerScreenTests;
+	FScreen S(*this, TEXT("VCContainerMoves"));
+	if (!TestTrue(TEXT("The player, its inventory and the chest"), S.IsValid()))
+	{
+		return true;
+	}
+	const FGuid Ore = S.Place(S.Bag, 9);
+	S.Chest->TryOpen(S.Player);
+	if (!TestTrue(TEXT("The container screen is open"), S.Controller->IsContainerUIOpen()))
+	{
+		return true;
+	}
+
+	// Two clicks: the item goes to the clicked slot of the chest.
+	S.Controller->ClickInventorySlot(9, S.Bag, false);
+	TestTrue(TEXT("The item is on the cursor"), S.Controller->IsItemHeld());
+	S.Controller->ClickInventorySlot(2, S.ChestInventory, false);
+	TestFalse(TEXT("The cursor is clear"), S.Controller->IsItemHeld());
+	TestTrue(TEXT("The item is in the chest's slot 2"), S.ChestInventory->GetItemInSlot(2).InstanceId == Ore);
+	TestFalse(TEXT("And no longer in the bag"), S.Bag->GetItemInSlot(9).IsValid());
+
+	// Inside the chest.
+	S.Controller->ClickInventorySlot(2, S.ChestInventory, false);
+	S.Controller->ClickInventorySlot(0, S.ChestInventory, false);
+	TestTrue(TEXT("Moved inside the chest"), S.ChestInventory->GetItemInSlot(0).InstanceId == Ore);
+
+	// Shift: to the other side, wherever it fits.
+	S.Controller->ClickInventorySlot(0, S.ChestInventory, true);
+	TestFalse(TEXT("A shift click holds nothing"), S.Controller->IsItemHeld());
+	TestTrue(TEXT("The item is in the bag"), S.Bag->FindSlotIndexByInstanceId(Ore) != INDEX_NONE);
+	TestEqual(TEXT("The chest is empty"), S.ChestInventory->GetFilledSlotCount(), 0);
+	const int32 BagSlot = S.Bag->FindSlotIndexByInstanceId(Ore);
+	S.Controller->ClickInventorySlot(BagSlot, S.Bag, true);
+	TestTrue(TEXT("A shift click on the bag's item sends it to the chest"), S.ChestInventory->FindSlotIndexByInstanceId(Ore) != INDEX_NONE);
+
+	// The player's own slots still change places among themselves.
+	const FGuid Wood = S.Place(S.Bag, 10);
+	S.Controller->ClickInventorySlot(10, S.Bag, false);
+	S.Controller->ClickInventorySlot(12, S.Bag, false);
+	TestTrue(TEXT("An own item moved to another own slot"), S.Bag->GetItemInSlot(12).InstanceId == Wood);
+
+	// The chest closes between the two clicks: the second moves nothing.
+	const int32 ChestSlot = S.ChestInventory->FindSlotIndexByInstanceId(Ore);
+	S.Controller->ClickInventorySlot(ChestSlot, S.ChestInventory, false);
+	TestTrue(TEXT("The chest's item is on the cursor"), S.Controller->IsItemHeld());
+	S.Chest->Close(S.Player);
+	TestFalse(TEXT("The server closed the chest: the cursor is clear"), S.Controller->IsItemHeld());
+	S.Controller->ClickInventorySlot(13, S.Bag, false);
+	TestTrue(TEXT("The item stayed in the chest"), S.ChestInventory->GetItemInSlot(ChestSlot).InstanceId == Ore);
+	TestFalse(TEXT("Nothing is held from an empty slot"), S.Controller->IsItemHeld());
+	return true;
+}
+
+VC_CLICK_TEST(FVCItemClicksPawnChangesTest, "PawnChanges")
+bool FVCItemClicksPawnChangesTest::RunTest(const FString& Parameters)
+{
+	using namespace VCContainerScreenTests;
+	FScreen S(*this, TEXT("VCContainerPawnChanges"));
+	if (!TestTrue(TEXT("The player, its inventory and the chest"), S.IsValid()))
+	{
+		return true;
+	}
+	S.Place(S.ChestInventory, 0);
+	S.Chest->TryOpen(S.Player);
+	if (!TestTrue(TEXT("The container screen is open"), S.Controller->IsContainerUIOpen()))
+	{
+		return true;
+	}
+	S.Controller->ClickInventorySlot(0, S.ChestInventory, false);
+	TestTrue(TEXT("A chest item is on the cursor"), S.Controller->IsItemHeld());
+
+	// The player's controller lets go of its pawn (it died, it was replaced) under the open container.
+	S.Controller->UnPossess();
+	TestFalse(TEXT("The screen is gone"), S.Controller->IsContainerUIOpen());
+	TestFalse(TEXT("The cursor is clear"), S.Controller->IsItemHeld());
+	TestEqual(TEXT("The server closed the chest at once"), S.Chest->GetOpenCount(), 0);
+	TestFalse(TEXT("The pawn left behind no longer reaches the chest"), S.ChestInventory->IsReachableBy(S.Player));
+
+	// A pawn taken back is followed again.
+	S.Controller->Possess(S.Player);
+	TestTrue(TEXT("The chest opens to the pawn again"), S.Chest->TryOpen(S.Player));
+	TestTrue(TEXT("And the screen follows"), S.Controller->IsContainerUIOpen());
 	return true;
 }
 

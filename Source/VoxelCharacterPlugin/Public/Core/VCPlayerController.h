@@ -6,6 +6,7 @@
 #include "GameFramework/PlayerController.h"
 #include "GameplayTagContainer.h"
 #include "Core/VCTypes.h"
+#include "Types/CGFCommonEnums.h"
 #include "VCPlayerController.generated.h"
 
 class UVCInputConfig;
@@ -13,6 +14,7 @@ enum class EVCSeatAction : uint8;
 class UInputMappingContext;
 class UUserWidget;
 class UInventoryComponent;
+class UContainerComponent;
 class UItemCursorWidget;
 class UEquipmentManagerComponent;
 class UVCMinimapWidget;
@@ -109,6 +111,34 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
 	void CloseCampsiteUI();
 
+	/** Every machine's change of pawn: the controller follows the new pawn's inventory and lets go of the old one's. */
+	virtual void SetPawn(APawn* InPawn) override;
+
+	/**
+	 * Shows the container screen: the container's slots on the left, the player's own inventory on the right, the mouse
+	 * free. Called when the player's inventory is told a container opened to it. The crafting and campsite panels close,
+	 * the plain inventory screen gives way, an item on the cursor is put back. A driver's screen does not open, and the
+	 * server is asked to close the container (D295).
+	 * @param Container the container the server opened to this player
+	 */
+	void OpenContainerUI(UContainerComponent* Container);
+
+	/**
+	 * Hides the container screen and clears an item on the cursor (a mark on the screen, not a moved item).
+	 * @param bTellServer true when the player closes it (the inventory key, Esc): the server is asked to close the
+	 *        container. False when the server already closed it.
+	 */
+	void CloseContainerUI(bool bTellServer);
+
+	/**
+	 * A left click on an inventory slot, as the panels and the hotbar report it: what it does is decided by
+	 * VCItemClicks::Decide and carried out here.
+	 * @param SlotIndex the slot clicked
+	 * @param Inventory the inventory the slot is in: the player's own or the open container's
+	 * @param bShift shift was down (the item goes to the other panel)
+	 */
+	void ClickInventorySlot(int32 SlotIndex, UInventoryComponent* Inventory, bool bShift);
+
 	/** Server -> owning client: show the campsite panel for a rest point the player just used. */
 	UFUNCTION(Client, Reliable)
 	void Client_OpenCampsite(AActor* RestPoint);
@@ -137,6 +167,15 @@ public:
 	/** @return True while the inventory panels are open. */
 	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|UI")
 	bool IsInventoryUIOpen() const { return bInventoryOpen; }
+
+	/** @return Whether the container screen is open */
+	bool IsContainerUIOpen() const { return bContainerOpen; }
+
+	/** @return The container screen's widget (null before the first container was opened) */
+	UUserWidget* GetContainerWidget() const { return ContainerWidget; }
+
+	/** @return Whether an item is on the cursor */
+	bool IsItemHeld() const { return HeldSourceType != EVCHeldSource::None; }
 
 	/** @return True while the world map is open. */
 	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|UI")
@@ -211,6 +250,10 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, Category = "VoxelCharacter|UI")
 	TSubclassOf<UUserWidget> ItemCursorWidgetClass;
+
+	/** Override class for the container screen's left panel (None = UVCContainerWidget). */
+	UPROPERTY(EditDefaultsOnly, Category = "VoxelCharacter|UI")
+	TSubclassOf<UUserWidget> ContainerWidgetClass;
 
 	UPROPERTY(EditDefaultsOnly, Category = "VoxelCharacter|UI")
 	TSubclassOf<UUserWidget> MinimapWidgetClass;
@@ -336,6 +379,7 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void SetupInputComponent() override;
 	virtual void OnPossess(APawn* InPawn) override;
 	/**
 	 * The owning machine's side of a possession: the view is levelled as in OnPossess, and the gameplay mapping context is
@@ -437,6 +481,44 @@ private:
 	bool bWorldMapOpen = false;
 	bool bCraftingOpen = false;
 	bool bCampsiteOpen = false;
+	bool bContainerOpen = false;
+
+	/** The container screen's left panel (UVCContainerWidget). */
+	UPROPERTY()
+	TObjectPtr<UUserWidget> ContainerWidget;
+
+	/** The container the screen shows. */
+	TWeakObjectPtr<UContainerComponent> ShownContainer;
+
+	/** The pawn's own inventory whose events this controller follows (a container opened or closed, a refused request). */
+	TWeakObjectPtr<UInventoryComponent> FollowedInventory;
+
+	/** The held slot is in the container's panel. */
+	bool bHeldInContainer = false;
+
+	/** When the container screen last closed (world seconds): a refusal that arrives just after says "It is closed". */
+	double ContainerClosedAtSeconds = -1.0e9;
+
+	/** Follows the pawn's own inventory, and closes what the pawn before it had open. */
+	void FollowPawnInventory(APawn* InPawn);
+
+	/** The open container's inventory (null: none open). */
+	UInventoryComponent* GetShownContainerInventory() const;
+
+	/** Shows why a move was refused, when there is something to say. */
+	void ShowItemRefusal(EInventoryOperationResult Result);
+
+	/** Esc: closes the container screen. */
+	void HandleEscapePressed();
+
+	UFUNCTION()
+	void HandleContainerOpened(UContainerComponent* Container);
+
+	UFUNCTION()
+	void HandleContainerClosed(UContainerComponent* Container);
+
+	UFUNCTION()
+	void HandleItemOperationFailed(EInventoryOperationResult Result);
 
 	UPROPERTY()
 	TObjectPtr<UUserWidget> CraftingPanelWidget;

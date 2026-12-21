@@ -67,6 +67,29 @@ namespace VCItemClicks
 		return Result;
 	}
 
+	FText RefusalText(EInventoryOperationResult Result, bool bContainerOpen)
+	{
+		switch (Result)
+		{
+		case EInventoryOperationResult::InsufficientSpace:
+		case EInventoryOperationResult::StackFull:
+		case EInventoryOperationResult::SlotOccupied:
+			return NSLOCTEXT("VoxelCharacter", "ItemRefusedNoRoom", "No room");
+		case EInventoryOperationResult::FilterRejected:
+			return RefuseText();
+		case EInventoryOperationResult::NotAuthorized:
+			// The server closed the container before the request arrived.
+			return bContainerOpen ? FText::GetEmpty() : NSLOCTEXT("VoxelCharacter", "ItemRefusedClosed", "It is closed");
+		default:
+			return FText::GetEmpty();
+		}
+	}
+
+	FText RefuseText()
+	{
+		return NSLOCTEXT("VoxelCharacter", "ItemRefusedCannotGo", "That cannot go in there");
+	}
+
 	bool UsesOnDoubleClick(const UInventoryComponent* Clicked, const UInventoryComponent* Own)
 	{
 		return Clicked && Clicked == Own;

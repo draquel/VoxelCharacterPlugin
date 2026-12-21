@@ -274,6 +274,12 @@ void AVCPlayerController::SetUIInputMode(UUserWidget* FocusWidget)
 
 void AVCPlayerController::ToggleInventoryUI()
 {
+	// With a container open the key closes it, and does not open the plain inventory screen on top.
+	if (bContainerOpen)
+	{
+		CloseContainerUI(true);
+		return;
+	}
 	// A driver's hands are on the wheel (D295); shutting it always works.
 	if (!bInventoryOpen && !PawnMayDoSeated(EVCSeatAction::InventoryPanel))
 	{
@@ -339,7 +345,7 @@ void AVCPlayerController::ResumeFromPauseMenu()
 		SetPause(false);
 		bPausedByMenu = false;
 	}
-	if (bInventoryOpen || bWorldMapOpen || bCraftingOpen || bCampsiteOpen)
+	if (bInventoryOpen || bWorldMapOpen || bCraftingOpen || bCampsiteOpen || bContainerOpen)
 	{
 		SetUIInputMode();
 	}
@@ -785,7 +791,15 @@ void AVCPlayerController::ShowInventoryPanels()
 		}
 		EquipmentPanelWidget = CreateWidget<UUserWidget>(this, ClassToUse);
 	}
-	if (EquipmentPanelWidget)
+	// A container's panel takes the equipment panel's place: worn items go through the inventory first.
+	if (EquipmentPanelWidget && bContainerOpen)
+	{
+		if (EquipmentPanelWidget->IsInViewport())
+		{
+			EquipmentPanelWidget->RemoveFromParent();
+		}
+	}
+	else if (EquipmentPanelWidget)
 	{
 		if (!EquipmentPanelWidget->IsInViewport())
 		{

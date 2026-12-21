@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Core/VCTypes.h"
+#include "Types/CGFCommonEnums.h"
 
 class UInventoryComponent;
 
@@ -81,4 +82,15 @@ namespace VCItemClicks
 	 * @param Own the player's own inventory
 	 */
 	VOXELCHARACTERPLUGIN_API bool UsesOnDoubleClick(const UInventoryComponent* Clicked, const UInventoryComponent* Own);
+
+	/**
+	 * What the player is told when the server (or the local check) refuses a move.
+	 * @param Result the refusal
+	 * @param bContainerOpen whether the container screen is open now
+	 * @return the message; empty when there is nothing to say
+	 */
+	VOXELCHARACTERPLUGIN_API FText RefusalText(EInventoryOperationResult Result, bool bContainerOpen);
+
+	/** @return What the player is told when a click cannot be carried out (EAction::Refuse) */
+	VOXELCHARACTERPLUGIN_API FText RefuseText();
 }

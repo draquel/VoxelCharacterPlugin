@@ -33,7 +33,9 @@
 #include "VoxelWorldConfiguration.h"
 #include "VoxelCoordinates.h"
 #include "VoxelCharacterPlugin.h"
+#include "UI/VCContainerWidget.h"
 #include "UI/VCItemClicks.h"
+#include "Framework/Application/SlateApplication.h"
 
 #if WITH_INVENTORY_PLUGIN
 #include "Components/InventoryComponent.h"
@@ -90,6 +92,12 @@ void AVCPlayerController::BindSlotClickDelegates()
 
 void AVCPlayerController::OnSlotClickedFromUI(int32 ClickedSlotIndex, UInventoryComponent* Inventory)
 {
+	const bool bShift = FSlateApplication::IsInitialized() && FSlateApplication::Get().GetModifierKeys().IsShiftDown();
+	ClickInventorySlot(ClickedSlotIndex, Inventory, bShift);
+}
+
+void AVCPlayerController::ClickInventorySlot(int32 ClickedSlotIndex, UInventoryComponent* Inventory, bool bShift)
+{
 #if WITH_INVENTORY_PLUGIN
 	// What the click does is decided by VCItemClicks from what is held and which panel the slot is in.
 	UInventoryComponent* OwnInventory = nullptr;
@@ -105,7 +113,9 @@ void AVCPlayerController::OnSlotClickedFromUI(int32 ClickedSlotIndex, UInventory
 	Click.Inventory = Inventory;
 	Click.Slot = ClickedSlotIndex;
 	Click.bSlotHasItem = Inventory && Inventory->GetItemInSlot(ClickedSlotIndex).IsValid();
-	const VCItemClicks::FResult Decision = VCItemClicks::Decide(Held, Click, OwnInventory, nullptr);
+	Click.bShift = bShift;
+	UInventoryComponent* ContainerInventory = GetShownContainerInventory();
+	const VCItemClicks::FResult Decision = VCItemClicks::Decide(Held, Click, OwnInventory, ContainerInventory);
 
 	switch (Decision.Action)
 	{
@@ -147,8 +157,36 @@ void AVCPlayerController::OnSlotClickedFromUI(int32 ClickedSlotIndex, UInventory
 		CancelHeldState();
 		break;
 	}
+	case VCItemClicks::EAction::Transfer:
+	case VCItemClicks::EAction::QuickMove:
+	{
+		// The decision names the two panels' inventories; the move is asked through the player's own.
+		const auto OnScreen = [OwnInventory, ContainerInventory](const UInventoryComponent* Named) -> UInventoryComponent*
+		{
+			return Named == OwnInventory ? OwnInventory : (Named == ContainerInventory ? ContainerInventory : nullptr);
+		};
+		UInventoryComponent* From = OnScreen(Decision.From);
+		UInventoryComponent* To = OnScreen(Decision.To);
+		const FGuid ItemId = From ? From->GetItemInSlot(Decision.FromSlot).InstanceId : FGuid();
+		// The mark comes off before the move redraws the slots.
+		CancelHeldState();
+		if (OwnInventory && From && To && ItemId.IsValid())
+		{
+			const EInventoryOperationResult Result = OwnInventory->TryTransferItem(From, ItemId, To, Decision.ToSlot);
+			// A refusal known on this machine is shown now; the server's reaches the player through OnOperationFailed.
+			if (Result != EInventoryOperationResult::Success && Result != EInventoryOperationResult::Pending)
+			{
+				ShowItemRefusal(Result);
+			}
+		}
+		break;
+	}
+	case VCItemClicks::EAction::Refuse:
+		CancelHeldState();
+		ShowToast(VCItemClicks::RefuseText(), 2.0f);
+		break;
 	default:
-		// PutBack, and what only a container's panel leads to.
+		// PutBack.
 		CancelHeldState();
 		break;
 	}
@@ -266,6 +304,7 @@ void AVCPlayerController::EnterHeldState(int32 InSlotIndex, UInventoryComponent*
 	HeldSourceType = EVCHeldSource::Inventory;
 	HeldSlotIndex = InSlotIndex;
 	HeldInventory = Inventory;
+	bHeldInContainer = Inventory && Inventory == GetShownContainerInventory();
 
 	SetSlotHeldVisual(InSlotIndex, true);
 	ShowItemCursor(InSlotIndex, Inventory);
@@ -352,6 +391,7 @@ void AVCPlayerController::CancelHeldState()
 	HeldSourceType = EVCHeldSource::None;
 	HeldSlotIndex = INDEX_NONE;
 	HeldInventory = nullptr;
+	bHeldInContainer = false;
 	HeldEquipmentSlotTag = FGameplayTag();
 	HeldEquipmentManager = nullptr;
 }
@@ -359,6 +399,16 @@ void AVCPlayerController::CancelHeldState()
 void AVCPlayerController::SetSlotHeldVisual(int32 InSlotIndex, bool bHeld)
 {
 #if WITH_INVENTORY_PLUGIN
+	// A slot of the container's panel.
+	if (bHeldInContainer)
+	{
+		const UVCContainerWidget* Widget = Cast<UVCContainerWidget>(ContainerWidget);
+		if (UInventoryPanelWidget* Panel = Widget ? Widget->GetPanel() : nullptr)
+		{
+			Panel->SetSlotHeld(InSlotIndex, bHeld);
+		}
+		return;
+	}
 	// Hotbar slots are [0, 9), panel slots are [9, MaxSlots)
 	if (InSlotIndex < 9)
 	{
