@@ -425,6 +425,22 @@ void AVCCharacterBase::BeginPlay()
 		CombatComponent->OnDamaged.AddDynamic(this, &AVCCharacterBase::HandleDamagedForReload);
 	}
 
+	// The items and vitals a possession before play began owes (G406): the components began play in Super::BeginPlay, so
+	// the bag has its slots; here, after the item and equipment delegates are bound, as for a later possession.
+	if (bPossessionItemsAndVitalsOwed)
+	{
+		bPossessionItemsAndVitalsOwed = false;
+		if (HasAuthority() && GetController() && GetPlayerState<AVCPlayerState>())
+		{
+			ApplyPossessionItemsAndVitals();
+		}
+		else
+		{
+			UE_LOG(LogVoxelCharacter, Log, TEXT("%s: the possession's items not applied at BeginPlay (no controller or player state now); the next possession applies them."),
+				*GetName());
+		}
+	}
+
 	// --- Underwater Post-Process (the local player's view only; again on each controller change, G133) ---
 	UpdateUnderwaterPostProcess();
 
@@ -761,19 +777,17 @@ void AVCCharacterBase::PossessedBy(AController* NewController)
 				}
 			}
 
-			// Items the previous avatar carried (captured in HandleDied). Before the vitals reset so
-			// equipment that raises MaxHealth is in place when health is set to the maximum.
-			RestoreItemSnapshotFromPlayerState();
-			// The game mode's starting items, once per player: the player state records them given, so a respawned
-			// avatar, or one for a loaded save that gave them, gets none (G406).
-			if (AVCGameModeBase* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AVCGameModeBase>() : nullptr)
+			// The items and the saved vitals. Before the vitals reset so equipment that raises MaxHealth is in place when
+			// health is set to the maximum. A pawn possessed before play began (the first spawn of a PIE session, a listen
+			// host, a standalone game) has a bag with no slots yet (the inventory makes them in its BeginPlay): BeginPlay
+			// does it then (G406). A respawn's pawn is spawned into a world at play, so it has begun play here.
+			if (HasActorBegunPlay())
 			{
-				GameMode->GiveStartingItems(this);
+				ApplyPossessionItemsAndVitals();
 			}
-			// A loaded save also carries the vitals the avatar had (after the items, so equipment stats are in).
-			if (AVCPlayerState* VCPS = GetPlayerState<AVCPlayerState>())
+			else
 			{
-				VCPS->ApplyPendingVitals();
+				bPossessionItemsAndVitalsOwed = true;
 			}
 
 			if (bRespawning)
@@ -798,6 +812,23 @@ void AVCCharacterBase::PossessedBy(AController* NewController)
 	// A wait that found its ground before this possession placed nothing yet (G338): a remote player's pawn is now held
 	// for its client's own wait, any other placed.
 	PlaceAfterAwaitingController();
+}
+
+void AVCCharacterBase::ApplyPossessionItemsAndVitals()
+{
+	// Items the previous avatar carried (captured in HandleDied), or a save's.
+	RestoreItemSnapshotFromPlayerState();
+	// The game mode's starting items, once per player: the player state records them given, so a respawned avatar, or
+	// one for a loaded save that gave them, gets none (G406).
+	if (AVCGameModeBase* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AVCGameModeBase>() : nullptr)
+	{
+		GameMode->GiveStartingItems(this);
+	}
+	// A loaded save also carries the vitals the avatar had (after the items, so equipment stats are in).
+	if (AVCPlayerState* VCPS = GetPlayerState<AVCPlayerState>())
+	{
+		VCPS->ApplyPendingVitals();
+	}
 }
 
 void AVCCharacterBase::NotifyControllerChanged()

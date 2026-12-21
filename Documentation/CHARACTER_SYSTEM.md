@@ -1577,8 +1577,14 @@ height. `AVCGameModeBase` parks the world-item pool at the planet centre once th
 
 **Starting items (G406).** `AVCGameModeBase::StartingItems` (`FVCStartingItem`: an item definition's asset name, matched
 whole, and a count; empty by default) goes into a new player's bag, none equipped, once per player: the server's
-`PossessedBy` calls `AVCGameModeBase::GiveStartingItems` after `RestoreItemSnapshotFromPlayerState`, and the player
-state records the gift (`AVCPlayerState::bStartingItemsGiven`, server only, not replicated). A respawned avatar keeps the
+`AVCCharacterBase::ApplyPossessionItemsAndVitals` calls `AVCGameModeBase::GiveStartingItems` after
+`RestoreItemSnapshotFromPlayerState` and before the saved vitals, and the player state records the gift
+(`AVCPlayerState::bStartingItemsGiven`, server only, not replicated). `PossessedBy` runs it when the pawn has begun play;
+a pawn possessed before play began (the first spawn of a PIE session, a listen host's, a standalone game's) has a bag
+with no slots yet (`UInventoryComponent` makes them in its `BeginPlay`), so the pawn's own `BeginPlay` runs it, after
+its components began play. A line the bag has no room for is owed: the gift is not recorded, the lines given are
+(`AVCPlayerState::StartingItemsGivenLines`, saved as `FVCPlayerSaveState::StartingItemsGivenLines`), and a later
+possession gives only the lines still missing. A respawned avatar keeps the
 same player state, so it gets none; the record is saved with the player (`FVCPlayerSaveState::bStartingItemsGiven`, in
 the document by reflection), so a loaded player who was given them gets none, and a load never clears a gift already
 made in the session. An empty list is a gift too (of nothing). A name the item database lacks gives nothing for its line,

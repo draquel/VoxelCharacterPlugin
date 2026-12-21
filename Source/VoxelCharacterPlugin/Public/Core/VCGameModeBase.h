@@ -140,11 +140,14 @@ public:
 
 	/**
 	 * Server: give an avatar's player the starting items, unless its player state records them given; then record them
-	 * given (an empty list too: given once, of nothing). The avatar calls it from PossessedBy, after the item snapshot is
-	 * restored. A name the item database does not have gives nothing for its line, with a Warning. Without the inventory
-	 * plugin, or with no inventory or item database, nothing is given and nothing recorded.
-	 * @param Avatar The avatar just possessed, with its player state.
-	 * @return The number of lines given.
+	 * given (an empty list too: given once, of nothing). The avatar calls it once its bag has slots (at possession, or at
+	 * its BeginPlay for a pawn possessed before play began), after the item snapshot is restored. A name the item database
+	 * does not have gives nothing for its line, with a Warning, and the line counts as done. A line the bag refuses (no
+	 * room) is owed: the gift is not recorded given, and a later call gives the lines not given yet only
+	 * (AVCPlayerState::StartingItemsGivenLines). Without the inventory plugin, or with no inventory or item database,
+	 * nothing is given and nothing recorded.
+	 * @param Avatar The avatar whose bag is ready, with its player state.
+	 * @return The number of lines given by this call.
 	 */
 	int32 GiveStartingItems(AVCCharacterBase* Avatar);
 

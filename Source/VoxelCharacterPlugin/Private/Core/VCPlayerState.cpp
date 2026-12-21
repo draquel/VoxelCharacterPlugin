@@ -246,6 +246,7 @@ void AVCPlayerState::ExportSaveState(FVCPlayerSaveState& OutState) const
 	OutState.RespawnPoint = RespawnPoint;
 	OutState.ChosenAppearance = ChosenAppearance.ToSoftObjectPath();
 	OutState.bStartingItemsGiven = bStartingItemsGiven;
+	OutState.StartingItemsGivenLines = StartingItemsGivenLines;
 
 	// Where the player has been (G271): a local player's own map is this world's; a remote player's is the mask its
 	// client reported last (UVCMapExplorationComponent), or the one a save gave it if the client has reported none since.
@@ -346,6 +347,15 @@ void AVCPlayerState::ImportSaveState(const FVCPlayerSaveState& State)
 	// Given once per player: a save that records them given keeps them given; one from before the record (false) never
 	// takes back a gift this session already made (G406).
 	bStartingItemsGiven = bStartingItemsGiven || State.bStartingItemsGiven;
+	// The lines a gift not yet done has given go with the save's items (they replace what the avatar carries).
+	if (bStartingItemsGiven)
+	{
+		StartingItemsGivenLines.Reset();
+	}
+	else
+	{
+		StartingItemsGivenLines = State.StartingItemsGivenLines;
+	}
 
 	ChosenAppearance = TSoftObjectPtr<UVCCharacterAppearance>(State.ChosenAppearance);
 	ResolveAppearance();

@@ -77,7 +77,11 @@ int32 AVCGameModeBase::GiveStartingItems(AVCCharacterBase* Avatar)
 		return 0;
 	}
 
+	// The lines an earlier avatar of this player was given while a line had no room: each matches one list line, skipped.
+	TArray<FVCStartingItem> EarlierLines = PS->StartingItemsGivenLines;
 	int32 Given = 0;
+	int32 Skipped = 0;
+	int32 Owed = 0;
 	for (const FVCStartingItem& Item : Items)
 	{
 		if (Item.ItemName.IsNone() || Item.Count < 1)
@@ -85,25 +89,44 @@ int32 AVCGameModeBase::GiveStartingItems(AVCCharacterBase* Avatar)
 			UE_LOG(LogVoxelCharacter, Warning, TEXT("Starting item '%s' x%d skipped: no name or a count under 1."), *Item.ItemName.ToString(), Item.Count);
 			continue;
 		}
-		// Into the bag, the name matched whole; nothing is equipped.
+		const int32 Earlier = EarlierLines.IndexOfByPredicate([&Item](const FVCStartingItem& Line)
+		{
+			return Line.ItemName == Item.ItemName && Line.Count == Item.Count;
+		});
+		if (Earlier != INDEX_NONE)
+		{
+			EarlierLines.RemoveAt(Earlier);
+			++Skipped;
+			continue;
+		}
+		// Into the bag, the name matched whole; nothing is equipped. The bag takes a line whole or refuses it.
 		FPrimaryAssetId Definition;
 		const EInventoryOperationResult Result = Database->GiveItemByName(Inventory, Item.ItemName.ToString(), Item.Count, /*bMatchSubstring=*/false, Definition);
 		if (Result == EInventoryOperationResult::Success)
 		{
 			++Given;
+			PS->StartingItemsGivenLines.Add(Item);
 		}
 		else if (Result == EInventoryOperationResult::InvalidItem)
 		{
+			// No retry can give it: the line counts as done.
 			UE_LOG(LogVoxelCharacter, Warning, TEXT("Starting item '%s' not given: the item database has no such definition."), *Item.ItemName.ToString());
 		}
 		else
 		{
-			UE_LOG(LogVoxelCharacter, Warning, TEXT("Starting item '%s' x%d not given: the inventory refused it (result %d)."), *Item.ItemName.ToString(),
-				Item.Count, static_cast<int32>(Result));
+			// No room (or another refusal): owed, given at a later possession.
+			++Owed;
+			UE_LOG(LogVoxelCharacter, Warning, TEXT("Starting item '%s' x%d not given: the inventory refused it (result %d); owed to a later avatar."),
+				*Item.ItemName.ToString(), Item.Count, static_cast<int32>(Result));
 		}
 	}
-	PS->bStartingItemsGiven = true;
-	UE_LOG(LogVoxelCharacter, Log, TEXT("%s: %d of %d starting item line(s) given."), *GetNameSafe(PS), Given, Items.Num());
+	if (Owed == 0)
+	{
+		PS->bStartingItemsGiven = true;
+		PS->StartingItemsGivenLines.Reset();
+	}
+	UE_LOG(LogVoxelCharacter, Log, TEXT("%s: %d of %d starting item line(s) given (%d given before, %d owed)."), *GetNameSafe(PS), Given, Items.Num(),
+		Skipped, Owed);
 	return Given;
 #else
 	return 0;

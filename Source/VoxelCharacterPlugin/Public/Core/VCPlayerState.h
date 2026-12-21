@@ -107,6 +107,13 @@ public:
 	 */
 	bool bStartingItemsGiven = false;
 
+	/**
+	 * The starting item lines given so far while bStartingItemsGiven is false (a line the bag had no room for is given at a
+	 * later possession): GiveStartingItems skips these, so no line is given twice. Empty once the gift is done. Saved and
+	 * loaded with the player; server only, never replicated.
+	 */
+	TArray<FVCStartingItem> StartingItemsGivenLines;
+
 	// --- Rest point (feature 8: campsites) ---
 
 	/** Authority: remember where the player last rested (the AtLastRest respawn policy uses it). */

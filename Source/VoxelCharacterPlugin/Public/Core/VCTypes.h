@@ -237,6 +237,24 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVCEditModeChanged, bool, bEnabled
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVCWorldEdgeChanged, bool, bNearEdge);
 
 /**
+ * One line of a game mode's starting items (AVCGameModeBase::StartingItems, G406): an item definition by its asset name,
+ * matched whole, and how many go into a new player's bag.
+ */
+USTRUCT(BlueprintType)
+struct VOXELCHARACTERPLUGIN_API FVCStartingItem
+{
+	GENERATED_BODY()
+
+	/** The item definition's asset name (ID_Tool_Torch), as UItemDatabaseSubsystem::GiveItemByName matches it whole. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "VoxelCharacter|Spawn")
+	FName ItemName;
+
+	/** How many of the item go into the bag. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "VoxelCharacter|Spawn", meta = (ClampMin = "1"))
+	int32 Count = 1;
+};
+
+/**
  * Everything a save system keeps per player (feature 9): the items the avatar carried (JSON per
  * slot, as the death snapshot), progression, the rest point, where the avatar stood and its vitals.
  * Produced / consumed by AVCPlayerState::ExportSaveState / ImportSaveState.
@@ -303,24 +321,13 @@ struct VOXELCHARACTERPLUGIN_API FVCPlayerSaveState
 	 */
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|Save")
 	bool bStartingItemsGiven = false;
-};
 
-/**
- * One line of a game mode's starting items (AVCGameModeBase::StartingItems, G406): an item definition by its asset name,
- * matched whole, and how many go into a new player's bag.
- */
-USTRUCT(BlueprintType)
-struct VOXELCHARACTERPLUGIN_API FVCStartingItem
-{
-	GENERATED_BODY()
-
-	/** The item definition's asset name (ID_Tool_Torch), as UItemDatabaseSubsystem::GiveItemByName matches it whole. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "VoxelCharacter|Spawn")
-	FName ItemName;
-
-	/** How many of the item go into the bag. */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "VoxelCharacter|Spawn", meta = (ClampMin = "1"))
-	int32 Count = 1;
+	/**
+	 * The starting item lines already given to a player whose gift is not done (a line the bag had no room for;
+	 * AVCPlayerState::StartingItemsGivenLines): a later avatar is given the rest only. Empty once bStartingItemsGiven.
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|Save")
+	TArray<FVCStartingItem> StartingItemsGivenLines;
 };
 
 /** A change of the owner's charge the server hears of (a move request of kind EVCMoveKind::Charge; the sword moves plan, D167). */

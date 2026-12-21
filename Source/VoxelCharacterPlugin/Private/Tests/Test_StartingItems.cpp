@@ -44,7 +44,11 @@ bool FVCStartingItems_Parse::RunTest(const FString& Parameters)
 #include "Core/VCPlayerState.h"
 #include "Data/ItemDefinition.h"
 #include "Subsystems/ItemDatabaseSubsystem.h"
+#include "Storage/ItemSerializationUtils.h"
 #include "Testing/CGFTestGameInstance.h"
+#include "Dom/JsonObject.h"
+#include "Serialization/JsonSerializer.h"
+#include "Serialization/JsonWriter.h"
 #include "EngineUtils.h"
 #include "GameFramework/WorldSettings.h"
 #include "HAL/IConsoleManager.h"
@@ -74,7 +78,12 @@ namespace VCStartingItemsTestHelpers
 		/** vc.StartingItems empty for the test (a QA value left in the editor would replace the game mode's list). */
 		FString SavedOverride;
 
-		FStartWorld()
+		/**
+		 * @param bBeginPlay Begin play at once (the world a later spawn finds). False: the world as PIE has it when the
+		 *                   first player's pawn is spawned and possessed (actors initialized, play not begun); BeginPlay()
+		 *                   then begins it.
+		 */
+		explicit FStartWorld(bool bBeginPlay = true)
 		{
 			World = Game.World;
 			if (AWorldSettings* Settings = World->GetWorldSettings())
@@ -84,9 +93,12 @@ namespace VCStartingItemsTestHelpers
 			World->SetGameMode(FURL());
 			GameMode = World->GetAuthGameMode<AVCGameModeBase>();
 			World->InitializeActorsForPlay(FURL());
-			if (AWorldSettings* Settings = World->GetWorldSettings())
+			if (bBeginPlay)
 			{
-				Settings->NotifyBeginPlay();
+				if (AWorldSettings* Settings = World->GetWorldSettings())
+				{
+					Settings->NotifyBeginPlay();
+				}
 			}
 			Database = Game.GetSubsystem<UItemDatabaseSubsystem>();
 			if (Database)
@@ -186,6 +198,53 @@ namespace VCStartingItemsTestHelpers
 		bool IsReady(FAutomationTestBase& Test) const
 		{
 			return Test.TestNotNull(TEXT("The game mode is the world's"), GameMode) && Test.TestNotNull(TEXT("The item database"), Database);
+		}
+
+		/**
+		 * Begin play as PIE does after its first player is in (UGameInstance::StartPlayInEditorGameInstance:
+		 * PlayWorld->BeginPlay(), the game mode's StartPlay, the actors' BeginPlay).
+		 */
+		void BeginPlay()
+		{
+			World->BeginPlay();
+		}
+
+		/** The avatar's bag, or null. */
+		UInventoryComponent* InventoryOf(const AVCCharacterBase* Avatar) const
+		{
+			return Avatar ? Avatar->FindComponentByClass<UInventoryComponent>() : nullptr;
+		}
+
+		/**
+		 * Fill a bag's free slots with one-stack items of a definition, leaving some free.
+		 * @return The number of slots filled.
+		 */
+		int32 Fill(UInventoryComponent* Inventory, const TCHAR* Name, int32 LeaveFree)
+		{
+			int32 Filled = 0;
+			const int32 ToFill = Inventory ? Inventory->MaxSlots - Inventory->GetFilledSlotCount() - LeaveFree : 0;
+			for (int32 I = 0; I < ToFill; ++I)
+			{
+				FPrimaryAssetId Id;
+				if (Database->GiveItemByName(Inventory, Name, 1, /*bMatchSubstring=*/false, Id) == EInventoryOperationResult::Success)
+				{
+					++Filled;
+				}
+			}
+			return Filled;
+		}
+
+		/** Take every item of a definition out of a bag. */
+		void RemoveAll(UInventoryComponent* Inventory, const FPrimaryAssetId& Id)
+		{
+			for (int32 SlotIndex = 0; Inventory && SlotIndex < Inventory->MaxSlots; ++SlotIndex)
+			{
+				const FItemInstance Item = Inventory->GetItemInSlot(SlotIndex);
+				if (Item.IsValid() && Item.ItemDefinitionId == Id)
+				{
+					Inventory->TryRemoveItem(Item.InstanceId);
+				}
+			}
 		}
 	};
 }
@@ -362,6 +421,153 @@ bool FVCStartingItems_EmptyList::RunTest(const FString& Parameters)
 	}
 	TestEqual(TEXT("No torches"), W.CountOf(Avatar, TorchId), 0);
 	TestTrue(TEXT("Recorded given"), PS->bStartingItemsGiven);
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// The first spawn of a PIE session (a listen host, a standalone game): the pawn is spawned and possessed before the world
+// begins play, so its bag has no slots yet (UInventoryComponent makes them in BeginPlay). The items are given once play
+// has begun: all of them, nothing equipped, and the player state records them given.
+// ---------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStartingItems_PossessedBeforeBeginPlay, "VoxelCharacter.StartingItems.PossessedBeforeBeginPlay", VC_STARTING_FLAGS)
+bool FVCStartingItems_PossessedBeforeBeginPlay::RunTest(const FString& Parameters)
+{
+	using namespace VCStartingItemsTestHelpers;
+	FStartWorld W(/*bBeginPlay=*/false);
+	if (!W.IsReady(*this))
+	{
+		return false;
+	}
+	W.GameMode->StartingItems = { FVCStartingItem{ FName(TEXT("ID_Tool_Torch")), 3 } };
+
+	AVCPlayerState* PS = nullptr;
+	AAIController* Controller = W.MakePlayer(PS);
+	AVCCharacterBase* Avatar = W.SpawnAvatar(Controller);
+	if (!TestNotNull(TEXT("The avatar"), Avatar) || !TestNotNull(TEXT("The player state"), PS))
+	{
+		return false;
+	}
+	TestFalse(TEXT("Possessed before play began"), Avatar->HasActorBegunPlay());
+	TestTrue(TEXT("The avatar holds the player state"), Avatar->GetPlayerState() == PS);
+	AddInfo(FString::Printf(TEXT("Before play began: %d torch(es) in the bag, recorded given %d."), W.CountOf(Avatar, TorchId),
+		PS->bStartingItemsGiven ? 1 : 0));
+
+	W.BeginPlay();
+	TestTrue(TEXT("Play has begun"), Avatar->HasActorBegunPlay());
+	TestEqual(TEXT("Three torches in the bag"), W.CountOf(Avatar, TorchId), 3);
+	TestEqual(TEXT("Nothing equipped"), W.EquippedCount(Avatar), 0);
+	TestTrue(TEXT("The player state records them given"), PS->bStartingItemsGiven);
+	TestEqual(TEXT("A second call gives nothing"), W.GameMode->GiveStartingItems(Avatar), 0);
+	TestEqual(TEXT("Still three"), W.CountOf(Avatar, TorchId), 3);
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// A bag with no room for a line: that line is not given and the gift is not recorded done; the next possession with room
+// gives the missing line only, never again the lines already given.
+// ---------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStartingItems_NoRoomGivenLater, "VoxelCharacter.StartingItems.NoRoomGivenLater", VC_STARTING_FLAGS)
+bool FVCStartingItems_NoRoomGivenLater::RunTest(const FString& Parameters)
+{
+	using namespace VCStartingItemsTestHelpers;
+	FStartWorld W;
+	if (!W.IsReady(*this))
+	{
+		return false;
+	}
+	// A: one stack of 10 (one slot holds the line). B: one to a slot (the line needs two). The filler takes the rest.
+	const FPrimaryAssetId IdA = W.Define(TEXT("ID_TestStartA"), 10)->GetPrimaryAssetId();
+	const FPrimaryAssetId IdB = W.Define(TEXT("ID_TestStartB"), 1)->GetPrimaryAssetId();
+	const FPrimaryAssetId IdFiller = W.Define(TEXT("ID_TestStartFiller"), 1)->GetPrimaryAssetId();
+	W.GameMode->StartingItems = { FVCStartingItem{ FName(TEXT("ID_TestStartA")), 2 }, FVCStartingItem{ FName(TEXT("ID_TestStartB")), 2 } };
+	AddExpectedMessage(TEXT("Starting item 'ID_TestStartB' x2 not given"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
+
+	AVCPlayerState* PS = nullptr;
+	AAIController* Controller = W.MakePlayer(PS);
+	AVCCharacterBase* Avatar = W.SpawnAvatar(nullptr);
+	UInventoryComponent* Inventory = W.InventoryOf(Avatar);
+	if (!TestNotNull(TEXT("The avatar"), Avatar) || !TestNotNull(TEXT("Its bag"), Inventory) || !TestNotNull(TEXT("The controller"), Controller))
+	{
+		return false;
+	}
+	// One slot free: room for A, not for B.
+	TestTrue(TEXT("The bag filled but one slot"), W.Fill(Inventory, TEXT("ID_TestStartFiller"), 1) > 0);
+	Controller->Possess(Avatar);
+	TestEqual(TEXT("A given"), W.CountOf(Avatar, IdA), 2);
+	TestEqual(TEXT("B not given: no room"), W.CountOf(Avatar, IdB), 0);
+	TestFalse(TEXT("Not recorded given: a line is missing"), PS->bStartingItemsGiven);
+
+	// The lines given so far go with the save: a player loaded from it is owed B only.
+	FVCPlayerSaveState Saved;
+	PS->ExportSaveState(Saved);
+	TestFalse(TEXT("The save: not given"), Saved.bStartingItemsGiven);
+	if (TestEqual(TEXT("The save: one line given"), Saved.StartingItemsGivenLines.Num(), 1))
+	{
+		TestEqual(TEXT("The save: the line given is A"), Saved.StartingItemsGivenLines[0].ItemName, FName(TEXT("ID_TestStartA")));
+	}
+	AVCPlayerState* Loaded = nullptr;
+	W.MakePlayer(Loaded);
+	if (TestNotNull(TEXT("The loaded player state"), Loaded))
+	{
+		Loaded->ImportSaveState(Saved);
+		TestEqual(TEXT("The loaded player state: one line given"), Loaded->StartingItemsGivenLines.Num(), 1);
+	}
+
+	// Room made, possessed again: B comes, A is not given twice.
+	Controller->UnPossess();
+	W.RemoveAll(Inventory, IdFiller);
+	Controller->Possess(Avatar);
+	TestEqual(TEXT("A still two (not given again)"), W.CountOf(Avatar, IdA), 2);
+	TestEqual(TEXT("B given now"), W.CountOf(Avatar, IdB), 2);
+	TestTrue(TEXT("Recorded given"), PS->bStartingItemsGiven);
+	TestEqual(TEXT("Done: no lines kept"), PS->StartingItemsGivenLines.Num(), 0);
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// An item snapshot on the player state when the avatar is possessed before play begins: restored once the bag has slots,
+// not cleared into a bag that cannot hold it.
+// ---------------------------------------------------------------------------
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStartingItems_SnapshotBeforeBeginPlay, "VoxelCharacter.StartingItems.SnapshotBeforeBeginPlay", VC_STARTING_FLAGS)
+bool FVCStartingItems_SnapshotBeforeBeginPlay::RunTest(const FString& Parameters)
+{
+	using namespace VCStartingItemsTestHelpers;
+	FStartWorld W(/*bBeginPlay=*/false);
+	if (!W.IsReady(*this))
+	{
+		return false;
+	}
+	W.GameMode->StartingItems.Reset();
+	const FPrimaryAssetId Id = W.Define(TEXT("ID_TestSnapshotItem"), 10)->GetPrimaryAssetId();
+
+	AVCPlayerState* PS = nullptr;
+	AAIController* Controller = W.MakePlayer(PS);
+	if (!TestNotNull(TEXT("The player state"), PS))
+	{
+		return false;
+	}
+	// What a save gives the player state: one slot of two items.
+	const FItemInstance Item = W.Database->CreateItemInstance(Id, 2);
+	FVCSnapshotInventoryEntry Entry;
+	Entry.SlotIndex = 0;
+	if (const TSharedPtr<FJsonObject> Json = FItemSerializationUtils::SerializeItemInstance(Item))
+	{
+		const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Entry.ItemJson);
+		FJsonSerializer::Serialize(Json.ToSharedRef(), Writer);
+	}
+	TestFalse(TEXT("The snapshot entry has its item"), Entry.ItemJson.IsEmpty());
+	PS->PendingItemSnapshot.Inventory.Add(Entry);
+	PS->bHasPendingItemSnapshot = true;
+
+	AVCCharacterBase* Avatar = W.SpawnAvatar(Controller);
+	if (!TestNotNull(TEXT("The avatar"), Avatar))
+	{
+		return false;
+	}
+	TestFalse(TEXT("Possessed before play began"), Avatar->HasActorBegunPlay());
+	W.BeginPlay();
+	TestEqual(TEXT("The snapshot's two items in the bag"), W.CountOf(Avatar, Id), 2);
+	TestFalse(TEXT("The snapshot consumed"), PS->bHasPendingItemSnapshot);
 	return true;
 }
 

@@ -1666,4 +1666,15 @@ protected:
 	/** Draw on-screen debug overlay with terrain, camera, and movement info. */
 	void DrawVoxelDebugInfo();
 #endif
+
+private:
+	/**
+	 * Server: the item work of a possession, once the bag has its slots: restore the player state's item snapshot, give the
+	 * game mode's starting items, apply the saved vitals (in that order: equipment stats are in before the vitals). Run by
+	 * PossessedBy, or by BeginPlay for a pawn possessed before play began (G406).
+	 */
+	void ApplyPossessionItemsAndVitals();
+
+	/** A possession before play began left ApplyPossessionItemsAndVitals to BeginPlay. Server state, not replicated, not saved. */
+	bool bPossessionItemsAndVitalsOwed = false;
 };
