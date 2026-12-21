@@ -12,6 +12,7 @@
 #include "Core/VCPlayerController.h"
 #include "Core/VCPlayerState.h"
 #include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "InputActionValue.h"
 #include "Tags/CGFGameplayTags.h"
 #include "Testing/VCTestSeat.h"
