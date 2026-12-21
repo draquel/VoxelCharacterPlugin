@@ -306,6 +306,11 @@ bool FVCStartingItems_NotAfterRespawn::RunTest(const FString& Parameters)
 	{
 		return false;
 	}
+	// No voxel world here: the respawned pawn's terrain wait places it at once (one line) and its placement trace finds no
+	// ground (one line), both Warnings; declared as VoxelCharacter.Terrain.PlaceAfterPossession declares them.
+	AddExpectedMessage(TEXT("No VoxelChunkManager found"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1, false);
+	AddExpectedMessage(TEXT("Trace MISSED"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1, false);
+
 	W.GameMode->StartingItems = { FVCStartingItem{ FName(TEXT("ID_Tool_Torch")), 3 } };
 	W.GameMode->bKeepCorpse = false;
 	W.GameMode->DefaultPawnClass = AVCCharacterBase::StaticClass();
