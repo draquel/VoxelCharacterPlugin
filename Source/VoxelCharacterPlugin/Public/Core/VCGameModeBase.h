@@ -8,6 +8,7 @@
 #include "VCGameModeBase.generated.h"
 
 class AVCPlayerState;
+class AVCCharacterBase;
 
 /** A player is logging in and their player state exists, before their first pawn spawns (save systems fill it here). */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnVCPlayerLoggingIn, AVCPlayerState*, PlayerState);
@@ -127,6 +128,34 @@ public:
 
 	/** Rings of places around a taken start (6, 12, 18 places...); past the last the player spawns at the start itself. */
 	static constexpr int32 PlayerSpawnRings = 3;
+
+	/**
+	 * Items a player starts with, given into the bag (none equipped) once per player by the server, when its first avatar
+	 * is set up (G406): never again after a death, nor after a loaded save that records them given
+	 * (AVCPlayerState::bStartingItemsGiven). Empty: none. In a build that is not Shipping, vc.StartingItems replaces the
+	 * list when it is not empty.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VoxelCharacter|Spawn")
+	TArray<FVCStartingItem> StartingItems;
+
+	/**
+	 * Server: give an avatar's player the starting items, unless its player state records them given; then record them
+	 * given (an empty list too: given once, of nothing). The avatar calls it from PossessedBy, after the item snapshot is
+	 * restored. A name the item database does not have gives nothing for its line, with a Warning. Without the inventory
+	 * plugin, or with no inventory or item database, nothing is given and nothing recorded.
+	 * @param Avatar The avatar just possessed, with its player state.
+	 * @return The number of lines given.
+	 */
+	int32 GiveStartingItems(AVCCharacterBase* Avatar);
+
+	/**
+	 * Pure: the starting items written as vc.StartingItems takes them: "Name:Count+Name:Count", a missing count 1
+	 * ("ID_Tool_Torch:3+ID_Rope"). An entry with no name, or a count that is not a whole number of at least 1, is skipped
+	 * with a Warning; empty entries are skipped.
+	 * @param Text The text.
+	 * @return The lines, in the text's order.
+	 */
+	static TArray<FVCStartingItem> ParseStartingItems(const FString& Text);
 
 	/**
 	 * Pure: whether another pawn stands at a spawn place: within half the spacing of it across local up, and within

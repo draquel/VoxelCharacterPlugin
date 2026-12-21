@@ -19,12 +19,132 @@
 #include "TimerManager.h"
 #include "Movement/VCTerrainQueryHelper.h"
 #include "VoxelChunkManager.h"
+#include "Engine/GameInstance.h"
+#include "HAL/IConsoleManager.h"
 #if WITH_INTERACTION_PLUGIN
 #include "Subsystems/WorldItemPoolSubsystem.h"
+#endif
+#if WITH_INVENTORY_PLUGIN
+#include "Components/InventoryComponent.h"
+#include "Subsystems/ItemDatabaseSubsystem.h"
 #endif
 
 AVCGameModeBase::AVCGameModeBase()
 {
+}
+
+#if !UE_BUILD_SHIPPING
+static TAutoConsoleVariable<FString> CVarVCStartingItems(
+	TEXT("vc.StartingItems"),
+	TEXT(""),
+	TEXT("QA: the starting items a new player is given, over the game mode's list: Name:Count+Name:Count (ID_Tool_Torch:3), ")
+	TEXT("a missing count 1. Read when a player's items are given (its first avatar). Empty: the game mode's StartingItems."),
+	ECVF_Default);
+#endif
+
+int32 AVCGameModeBase::GiveStartingItems(AVCCharacterBase* Avatar)
+{
+#if WITH_INVENTORY_PLUGIN
+	AVCPlayerState* PS = Avatar ? Avatar->GetPlayerState<AVCPlayerState>() : nullptr;
+	if (!HasAuthority() || !PS || PS->bStartingItemsGiven)
+	{
+		return 0;
+	}
+
+	TArray<FVCStartingItem> Items = StartingItems;
+#if !UE_BUILD_SHIPPING
+	const FString Override = CVarVCStartingItems.GetValueOnGameThread();
+	if (!Override.IsEmpty())
+	{
+		Items = ParseStartingItems(Override);
+	}
+#endif
+	if (Items.IsEmpty())
+	{
+		// Given once, of nothing: a list that appears later does not reach this player.
+		PS->bStartingItemsGiven = true;
+		return 0;
+	}
+
+	UInventoryComponent* Inventory = Avatar->FindComponentByClass<UInventoryComponent>();
+	UGameInstance* GameInstance = GetGameInstance();
+	UItemDatabaseSubsystem* Database = GameInstance ? GameInstance->GetSubsystem<UItemDatabaseSubsystem>() : nullptr;
+	if (!Inventory || !Database)
+	{
+		// Nothing recorded: the next avatar that has a bag is given them.
+		UE_LOG(LogVoxelCharacter, Warning, TEXT("Starting items for %s not given: %s."), *GetNameSafe(PS),
+			!Inventory ? TEXT("the avatar has no inventory") : TEXT("no item database"));
+		return 0;
+	}
+
+	int32 Given = 0;
+	for (const FVCStartingItem& Item : Items)
+	{
+		if (Item.ItemName.IsNone() || Item.Count < 1)
+		{
+			UE_LOG(LogVoxelCharacter, Warning, TEXT("Starting item '%s' x%d skipped: no name or a count under 1."), *Item.ItemName.ToString(), Item.Count);
+			continue;
+		}
+		// Into the bag, the name matched whole; nothing is equipped.
+		FPrimaryAssetId Definition;
+		const EInventoryOperationResult Result = Database->GiveItemByName(Inventory, Item.ItemName.ToString(), Item.Count, /*bMatchSubstring=*/false, Definition);
+		if (Result == EInventoryOperationResult::Success)
+		{
+			++Given;
+		}
+		else if (Result == EInventoryOperationResult::InvalidItem)
+		{
+			UE_LOG(LogVoxelCharacter, Warning, TEXT("Starting item '%s' not given: the item database has no such definition."), *Item.ItemName.ToString());
+		}
+		else
+		{
+			UE_LOG(LogVoxelCharacter, Warning, TEXT("Starting item '%s' x%d not given: the inventory refused it (result %d)."), *Item.ItemName.ToString(),
+				Item.Count, static_cast<int32>(Result));
+		}
+	}
+	PS->bStartingItemsGiven = true;
+	UE_LOG(LogVoxelCharacter, Log, TEXT("%s: %d of %d starting item line(s) given."), *GetNameSafe(PS), Given, Items.Num());
+	return Given;
+#else
+	return 0;
+#endif
+}
+
+TArray<FVCStartingItem> AVCGameModeBase::ParseStartingItems(const FString& Text)
+{
+	TArray<FVCStartingItem> Items;
+	TArray<FString> Entries;
+	Text.ParseIntoArray(Entries, TEXT("+"), /*InCullEmpty=*/true);
+	for (const FString& RawEntry : Entries)
+	{
+		const FString Entry = RawEntry.TrimStartAndEnd();
+		if (Entry.IsEmpty())
+		{
+			continue;
+		}
+		FString Name = Entry;
+		FString CountText;
+		Entry.Split(TEXT(":"), &Name, &CountText);
+		Name.TrimStartAndEndInline();
+		CountText.TrimStartAndEndInline();
+
+		int32 Count = 1;
+		const bool bHasCount = Entry.Contains(TEXT(":"));
+		const bool bCountValid = !bHasCount || (CountText.IsNumeric() && !CountText.Contains(TEXT(".")) && !CountText.StartsWith(TEXT("-")));
+		if (bHasCount && bCountValid)
+		{
+			Count = FCString::Atoi(*CountText);
+		}
+		if (Name.IsEmpty() || !bCountValid || Count < 1)
+		{
+			UE_LOG(LogVoxelCharacter, Warning, TEXT("vc.StartingItems: entry '%s' skipped (Name or Name:Count, a whole count of at least 1)."), *Entry);
+			continue;
+		}
+		FVCStartingItem& Item = Items.AddDefaulted_GetRef();
+		Item.ItemName = FName(*Name);
+		Item.Count = Count;
+	}
+	return Items;
 }
 
 void AVCGameModeBase::StartPlay()

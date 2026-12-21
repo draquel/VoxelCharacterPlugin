@@ -100,6 +100,13 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "VoxelCharacter|Items")
 	bool bHasPendingItemSnapshot = false;
 
+	/**
+	 * The game mode's starting items were given to this player (AVCGameModeBase::GiveStartingItems, G406): a respawned
+	 * avatar gets none again. Saved and loaded with the player (ExportSaveState, ImportSaveState). Server only, never
+	 * replicated.
+	 */
+	bool bStartingItemsGiven = false;
+
 	// --- Rest point (feature 8: campsites) ---
 
 	/** Authority: remember where the player last rested (the AtLastRest respawn policy uses it). */

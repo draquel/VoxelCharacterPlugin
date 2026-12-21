@@ -296,6 +296,31 @@ struct VOXELCHARACTERPLUGIN_API FVCPlayerSaveState
 	/** The number of tiles MapExploredTiles holds. */
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|Save")
 	int32 MapExploredTileCount = 0;
+
+	/**
+	 * The game mode's starting items were given to this player (AVCPlayerState::bStartingItemsGiven, G406): a loaded save
+	 * that has it gives none again. False in a save from before it, so such a player is given them once.
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|Save")
+	bool bStartingItemsGiven = false;
+};
+
+/**
+ * One line of a game mode's starting items (AVCGameModeBase::StartingItems, G406): an item definition by its asset name,
+ * matched whole, and how many go into a new player's bag.
+ */
+USTRUCT(BlueprintType)
+struct VOXELCHARACTERPLUGIN_API FVCStartingItem
+{
+	GENERATED_BODY()
+
+	/** The item definition's asset name (ID_Tool_Torch), as UItemDatabaseSubsystem::GiveItemByName matches it whole. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "VoxelCharacter|Spawn")
+	FName ItemName;
+
+	/** How many of the item go into the bag. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "VoxelCharacter|Spawn", meta = (ClampMin = "1"))
+	int32 Count = 1;
 };
 
 /** A change of the owner's charge the server hears of (a move request of kind EVCMoveKind::Charge; the sword moves plan, D167). */

@@ -764,6 +764,12 @@ void AVCCharacterBase::PossessedBy(AController* NewController)
 			// Items the previous avatar carried (captured in HandleDied). Before the vitals reset so
 			// equipment that raises MaxHealth is in place when health is set to the maximum.
 			RestoreItemSnapshotFromPlayerState();
+			// The game mode's starting items, once per player: the player state records them given, so a respawned
+			// avatar, or one for a loaded save that gave them, gets none (G406).
+			if (AVCGameModeBase* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AVCGameModeBase>() : nullptr)
+			{
+				GameMode->GiveStartingItems(this);
+			}
 			// A loaded save also carries the vitals the avatar had (after the items, so equipment stats are in).
 			if (AVCPlayerState* VCPS = GetPlayerState<AVCPlayerState>())
 			{
