@@ -2876,6 +2876,12 @@ void AVCCharacterBase::SetupPlayerInputComponent(UInputComponent* PlayerInputCom
 	if (Config->IA_Interact)
 	{
 		EIC->BindAction(Config->IA_Interact, ETriggerEvent::Started, this, &AVCCharacterBase::Input_Interact);
+		EIC->BindAction(Config->IA_Interact, ETriggerEvent::Completed, this, &AVCCharacterBase::Input_InteractReleased);
+	}
+	if (Config->IA_InteractAlt)
+	{
+		EIC->BindAction(Config->IA_InteractAlt, ETriggerEvent::Started, this, &AVCCharacterBase::Input_InteractAlt);
+		EIC->BindAction(Config->IA_InteractAlt, ETriggerEvent::Completed, this, &AVCCharacterBase::Input_InteractAltReleased);
 	}
 	if (Config->IA_ToggleView)
 	{
@@ -3072,10 +3078,46 @@ void AVCCharacterBase::Input_Interact(const FInputActionValue& Value)
 #if WITH_INTERACTION_PLUGIN
 	if (InteractionComponent)
 	{
-		InteractionComponent->TryInteract(FGameplayTag());
+		InteractionComponent->PressInteract(/*bAlternate=*/false);
 	}
 #else
 	UE_LOG(LogVoxelCharacter, Verbose, TEXT("Input_Interact (no InteractionPlugin)"));
+#endif
+}
+
+void AVCCharacterBase::Input_InteractReleased(const FInputActionValue& Value)
+{
+#if WITH_INTERACTION_PLUGIN
+	// Seated or not: a key that comes up ends what it started.
+	if (InteractionComponent)
+	{
+		InteractionComponent->ReleaseInteract(/*bAlternate=*/false);
+	}
+#endif
+}
+
+void AVCCharacterBase::Input_InteractAlt(const FInputActionValue& Value)
+{
+	// Seated, the first key is the way out and the second has nothing to do: a seated character interacts with nothing.
+	if (SeatRef.IsSet())
+	{
+		return;
+	}
+#if WITH_INTERACTION_PLUGIN
+	if (InteractionComponent)
+	{
+		InteractionComponent->PressInteract(/*bAlternate=*/true);
+	}
+#endif
+}
+
+void AVCCharacterBase::Input_InteractAltReleased(const FInputActionValue& Value)
+{
+#if WITH_INTERACTION_PLUGIN
+	if (InteractionComponent)
+	{
+		InteractionComponent->ReleaseInteract(/*bAlternate=*/true);
+	}
 #endif
 }
 

@@ -41,6 +41,9 @@ struct FVCSeatTestAccess
 
 	// The keys, as the input component calls them.
 	static void Interact(AVCCharacterBase& Character) { Character.Input_Interact(FInputActionValue()); }
+	static void InteractReleased(AVCCharacterBase& Character) { Character.Input_InteractReleased(FInputActionValue()); }
+	static void InteractAlt(AVCCharacterBase& Character) { Character.Input_InteractAlt(FInputActionValue()); }
+	static void InteractAltReleased(AVCCharacterBase& Character) { Character.Input_InteractAltReleased(FInputActionValue()); }
 	static void Look(AVCCharacterBase& Character, const FVector2D& Look) { Character.Input_Look(FInputActionValue(Look)); }
 	static void Move(AVCCharacterBase& Character, const FVector2D& Move) { Character.Input_Move(FInputActionValue(Move)); }
 	static void Jump(AVCCharacterBase& Character) { Character.Input_Jump(FInputActionValue()); }
