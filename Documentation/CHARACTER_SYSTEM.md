@@ -22,7 +22,7 @@ Paths are under `Source/VoxelCharacterPlugin/Public/` (headers) and `Private/` (
 | Core | `AVCCharacterBase` | The player pawn: components, view mode, input, the primary-action chain, voxel edit targets, the terrain wait, leaving the world, surface gameplay. Implements `IAbilitySystemInterface` (a pass-through to the player state), `ICGFInventoryInterface`, `ICGFLightBearerInterface` and `IVCAnimatedCharacter` |
 | Core | `AVCPlayerController` | HUD and panels, the click-to-move item state machine, the voxel edit server path, gathering, chopping, rest and crafting RPCs, rotation in the gravity frame |
 | Core | `AVCPlayerState` | Hosts the ASC and both attribute sets; item snapshot across death, progression, rest point, save state; the player's appearance (replicated; the player's own choice saved) |
-| Core | `AVCGameModeBase` | Respawn (`RespawnPolicy`, `RespawnDelay`), the corpse kept per player (`bKeepCorpse`), log-in / log-out events, save requests; the players' appearance on its map (`PlayerAppearance`); each player's own spawn place (`PlayerSpawnSpacing`, G244) |
+| Core | `AVCGameModeBase` | Respawn (`RespawnPolicy`, `RespawnDelay`), the corpse kept per player (`bKeepCorpse`), log-in / log-out events, save requests; the players' appearance on its map (`PlayerAppearance`); each player's own spawn place (`PlayerSpawnSpacing`, G244); the starting items given once per player (`StartingItems`, G406) |
 | Core | `AVCNPCCharacterBase` | NPC pawn with its own ASC and attribute sets, behaviour and temperament, a floating health bar (`UVCNPCHealthBarWidget`), a skeletal body within the animation budget, the item it holds (`HeldItem`) and an animal's locomotion (`LocomotionAnimSet`); implements `IVCAnimatedCharacter` |
 | Core | `UVCCharacterAttributeSet` | Health, Stamina, Breath (each with a max), MoveSpeedMultiplier, MiningSpeed, InteractionRange, IncomingDamage (meta) |
 | Core | `UVCAnimInstance`, `IVCAnimatedCharacter` | The anim instance of the player and the NPCs, every value in the gravity frame (Animation, below); the interface it reads a character's view mode, action set and combat state through |
@@ -1575,6 +1575,32 @@ when a pawn ends more than 600 uu from the start, or two players' pawns end with
 `AVCPlayerState::PendingSpawnTransform` (a loaded save) puts a player back where they stood; the wait then settles the
 height. `AVCGameModeBase` parks the world-item pool at the planet centre once the voxel world is up.
 
+**Starting items (G406).** `AVCGameModeBase::StartingItems` (`FVCStartingItem`: an item definition's asset name, matched
+whole, and a count; empty by default) goes into a new player's bag, none equipped, once per player: the server's
+`AVCCharacterBase::ApplyPossessionItemsAndVitals` calls `AVCGameModeBase::GiveStartingItems` after
+`RestoreItemSnapshotFromPlayerState` and before the saved vitals, and the player state records the gift
+(`AVCPlayerState::bStartingItemsGiven`, server only, not replicated). `PossessedBy` runs it when the pawn has begun play;
+a pawn possessed before play began (the first spawn of a PIE session, a listen host's, a standalone game's) has a bag
+with no slots yet (`UInventoryComponent` makes them in its `BeginPlay`), so the pawn's own `BeginPlay` runs it, after
+its components began play. A line the bag has no room for is owed: the gift is not recorded, the lines given are
+(`AVCPlayerState::StartingItemsGivenLines`, saved as `FVCPlayerSaveState::StartingItemsGivenLines`), and a later
+possession gives only the lines still missing. A respawned avatar keeps the
+same player state, so it gets none; the record is saved with the player (`FVCPlayerSaveState::bStartingItemsGiven`, in
+the document by reflection), so a loaded player who was given them gets none. The world save loads on its tick, after
+the first spawn, so the first avatar has had its gift when the player's entry is imported: once an avatar has done its
+possession item work (`AVCPlayerState::bPossessionItemWorkDone`, server only, not saved), the save wins. Its record of
+the gift is taken whole, its bag replaces the avatar's (an empty one too), and `ApplyPendingSaveState` then gives what
+the save still owes: nothing, the whole list for a save from before the record, the missing lines of a partial gift. An
+import before any possession (a login) keeps a gift the session already made (the records are OR-ed). A load command
+during a session is such an import too: the save wins and its bag replaces the avatar's, even when the saved bag is
+empty. A line of the list is identified by its item and its count, so for a player still owed a line a changed count
+is a new line and is given again. A player who reconnects before any save was written gets the list again: the
+login imports only from the save, and the departed entry kept for the next save is dropped (G472). An empty list is a gift too (of nothing). A name the item database lacks gives nothing for its line,
+with a Warning; without the inventory plugin nothing is given. A save from before the record gives the player the list
+once. The engine's `CopyProperties` is not overridden (no saved field of the player state is), so a seamless travel
+carries the record only through the save. Outside Shipping, `vc.StartingItems` (`Name:Count+Name:Count`, for example
+`ID_Tool_Torch:3`; `AVCGameModeBase::ParseStartingItems`) replaces the list when it is not empty.
+
 **The start trace (G110).** `log LogVoxelCharacter Verbose` traces each player's start in `AVCGameModeBase`: before and
 after `HandleStartingNewPlayer`, at `RestartPlayer` and at the player start `SpawnDefaultPawnFor` spawns at, one line
 of `DescribeSpawnState` (the controller's class, local flag and state, the player state's spectator flags,
@@ -1880,7 +1906,7 @@ and `ToggleVoxelDebug` are on the controller and the character. Every name, defa
 
 `VoxelCharacter.*` in `Private/Tests/` (and `VoxelCharacterAnimGraph`'s `Config.AnimGraphNodeModule`, G284: the module's
 type, the node's class path and its redirect, the two Blueprints holding and compiling the node): AI, Anim, Camera,
-Combat, Config, Cubic, Edit, EditMode, EquipmentLoop, Gather, Island, Map, NearClip, Plane, Planet, Progression, Respawn, Save, Spawn, Terrain, ViewMode, Water, WorldEdge; the weather's `Movement.WindPush`,
+Combat, Config, Cubic, Edit, EditMode, EquipmentLoop, Gather, Island, Map, NearClip, Plane, Planet, Progression, Respawn, Save, Spawn, StartingItems, Terrain, ViewMode, Water, WorldEdge; the weather's `Movement.WindPush`,
 `Movement.WetLevel` and `AI.WeatherHold`; a search over frames' `AI.PathOverFrames` (G281); the bodies' `Appearance.*` (P6), `Anim.CreatureLocomotion` and
 `NPC.BodyBudgetAndHeldItem` (P7); the gait table's `Movement.GaitTable`, `Movement.GaitTableApplied` and
 `Movement.AimTurnEase` (the character refinement plan's C4), a dedicated server's join loads' `ServerJoinLoads.GatherJoinAssets`,

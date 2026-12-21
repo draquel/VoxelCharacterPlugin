@@ -100,6 +100,29 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "VoxelCharacter|Items")
 	bool bHasPendingItemSnapshot = false;
 
+	/**
+	 * The game mode's starting items were given to this player (AVCGameModeBase::GiveStartingItems, G406): a respawned
+	 * avatar gets none again. Saved and loaded with the player (ExportSaveState, ImportSaveState). Server only, never
+	 * replicated.
+	 */
+	bool bStartingItemsGiven = false;
+
+	/**
+	 * The starting item lines given so far while bStartingItemsGiven is false (a line the bag had no room for is given at a
+	 * later possession): GiveStartingItems skips these, so no line is given twice. A line is its name and count, so a list
+	 * changed between sessions can give a changed line again. Empty once the gift is done. Saved and loaded with the
+	 * player; server only, never replicated.
+	 */
+	TArray<FVCStartingItem> StartingItemsGivenLines;
+
+	/**
+	 * An avatar of this player has done its possession item work this session (AVCCharacterBase: the snapshot restored,
+	 * the starting items given, the saved vitals applied). A save imported after it wins (ImportSaveState): its record of
+	 * the gift is taken whole and its bag replaces the avatar's, an empty one too, and the starting items it still owes
+	 * are given then. Server only, not replicated, not saved.
+	 */
+	bool bPossessionItemWorkDone = false;
+
 	// --- Rest point (feature 8: campsites) ---
 
 	/** Authority: remember where the player last rested (the AtLastRest respawn policy uses it). */
