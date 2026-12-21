@@ -1896,7 +1896,9 @@ a container to the player (`OnContainerOpened`), `OpenContainerUI` shows the con
 mouse free. The equipment panel is not shown; the plain inventory screen, the crafting panel and the campsite panel
 close, and whatever was on the cursor goes back first. Esc and the inventory key close it (`CloseContainerUI(true)`:
 the screen hides at once and the server is asked through the inventory's `RequestCloseContainer`); the inventory key
-with a container open does not open the inventory screen on top. A close by the server (`OnContainerClosed`: the
+with a container open does not open the inventory screen on top. One screen is up at a time the other way round
+too: opening the crafting panel, the campsite panel or the world map closes the container screen and asks the server
+to close the container. A close by the server (`OnContainerClosed`: the
 player walked away, the car moved) hides the screen and puts a held item back.
 
 A click is decided by `VCItemClicks::Decide` (`UI/VCItemClicks.h`): a function of what is held, the slot clicked and
@@ -1910,7 +1912,7 @@ move the server refuses says so in a toast (`VCItemClicks::RefusalText`: "No roo
 that arrived after the container closed), only while the screen is open or within 2 seconds of its closing. Moves are
 not predicted: the panels change when the server's slots arrive. Tests: `VoxelCharacter.ItemClicks.*` (the decisions,
 the clicks carried out against two inventories, the screen opened and closed by the inventory's notices, the other
-panels). Esc and the screen's look are a hand pass: no headless test draws them.
+panels giving way to it and it to them). Esc and the screen's look are a hand pass: no headless test draws them.
 **Maps.** The minimap and world map, the planet's tangent-plane minimap and globe, the marker registry and the
 minimap's refill rule (G64): `MAP_UI_WIDGETS.md`.
 

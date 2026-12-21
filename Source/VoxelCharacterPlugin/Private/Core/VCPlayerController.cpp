@@ -398,6 +398,9 @@ void AVCPlayerController::ToggleWorldMapUI()
 
 	if (bWorldMapOpen)
 	{
+		// One screen at a time: an open container gives way, and the server closes it.
+		CloseContainerUI(true);
+
 		// Lazy-create world map widget
 		if (!WorldMapWidget)
 		{

@@ -341,6 +341,53 @@ bool FVCItemClicksOtherScreensTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+// Review focus 5, the other way round: a screen opened while the container screen is up takes its place, and the server
+// closes the container.
+VC_CLICK_TEST(FVCItemClicksScreensOverContainerTest, "ScreensOverContainer")
+bool FVCItemClicksScreensOverContainerTest::RunTest(const FString& Parameters)
+{
+	using namespace VCContainerScreenTests;
+	FScreen S(*this, TEXT("VCContainerScreensOver"));
+	if (!TestTrue(TEXT("The player, its inventory and the chest"), S.IsValid()))
+	{
+		return true;
+	}
+
+	// The crafting panel.
+	TestTrue(TEXT("The server opens the chest"), S.Chest->TryOpen(S.Player));
+	TestTrue(TEXT("The container screen is open"), S.Controller->IsContainerUIOpen());
+	S.Controller->ToggleCraftingUI();
+	TestTrue(TEXT("Crafting: the panel is open"), S.Controller->IsCraftingUIOpen());
+	TestFalse(TEXT("Crafting: the container screen gave way"), S.Controller->IsContainerUIOpen());
+	TestEqual(TEXT("Crafting: the server closed the chest"), S.Chest->GetOpenCount(), 0);
+	S.Controller->ToggleCraftingUI();
+	TestFalse(TEXT("The crafting panel is shut again"), S.Controller->IsCraftingUIOpen());
+
+	// The campsite panel, with an item from the chest on the cursor: the mark goes, the item stays.
+	S.Place(S.ChestInventory, 1);
+	TestTrue(TEXT("The server opens the chest again"), S.Chest->TryOpen(S.Player));
+	S.Controller->ClickInventorySlot(1, S.ChestInventory, false);
+	TestTrue(TEXT("A chest item is on the cursor"), S.Controller->IsItemHeld());
+	S.Controller->OpenCampsiteUI(S.ChestActor);
+	TestTrue(TEXT("Campsite: the panel is open"), S.Controller->IsCampsiteUIOpen());
+	TestFalse(TEXT("Campsite: the container screen gave way"), S.Controller->IsContainerUIOpen());
+	TestFalse(TEXT("Campsite: nothing is on the cursor"), S.Controller->IsItemHeld());
+	TestTrue(TEXT("Campsite: the item is in the chest"), S.ChestInventory->GetItemInSlot(1).IsValid());
+	TestEqual(TEXT("Campsite: the server closed the chest"), S.Chest->GetOpenCount(), 0);
+	S.Controller->CloseCampsiteUI();
+
+	// The world map.
+	TestTrue(TEXT("The server opens the chest a third time"), S.Chest->TryOpen(S.Player));
+	TestTrue(TEXT("The container screen is open again"), S.Controller->IsContainerUIOpen());
+	S.Controller->ToggleWorldMapUI();
+	TestTrue(TEXT("Map: the map is open"), S.Controller->IsWorldMapUIOpen());
+	TestFalse(TEXT("Map: the container screen gave way"), S.Controller->IsContainerUIOpen());
+	TestEqual(TEXT("Map: the server closed the chest"), S.Chest->GetOpenCount(), 0);
+	S.Controller->ToggleWorldMapUI();
+	TestFalse(TEXT("The map is shut again"), S.Controller->IsWorldMapUIOpen());
+	return true;
+}
+
 VC_CLICK_TEST(FVCItemClicksMovesTest, "Moves")
 bool FVCItemClicksMovesTest::RunTest(const FString& Parameters)
 {
