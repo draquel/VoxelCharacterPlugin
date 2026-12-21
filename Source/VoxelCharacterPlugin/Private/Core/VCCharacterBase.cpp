@@ -788,6 +788,11 @@ void AVCCharacterBase::PossessedBy(AController* NewController)
 			else
 			{
 				bPossessionItemsAndVitalsOwed = true;
+				if (bRespawning)
+				{
+					// Not expected (see above): the vitals reset below then comes before the items.
+					UE_LOG(LogVoxelCharacter, Verbose, TEXT("%s: a respawn possessed before play began; its items wait for BeginPlay."), *GetName());
+				}
 			}
 
 			if (bRespawning)
@@ -828,6 +833,8 @@ void AVCCharacterBase::ApplyPossessionItemsAndVitals()
 	if (AVCPlayerState* VCPS = GetPlayerState<AVCPlayerState>())
 	{
 		VCPS->ApplyPendingVitals();
+		// A save imported from here on replaces what this work gave (AVCPlayerState::ImportSaveState).
+		VCPS->bPossessionItemWorkDone = true;
 	}
 }
 
@@ -3798,6 +3805,14 @@ void AVCCharacterBase::ApplyPendingSaveState()
 		}
 		UE_LOG(LogVoxelCharacter, Log, TEXT("ApplyPendingSaveState: dropped %d carried item(s) before restoring the save."), Dropped);
 		RestoreItemSnapshotFromPlayerState();
+	}
+	// The starting items the save still owes, after its items (G406): nothing when it records them given, the list for a
+	// save from before the record, the missing lines of a partial gift. A pawn whose possession work is still owed (play
+	// not begun, its bag has no slots) is given them by that work.
+	AVCGameModeBase* GameMode = GetWorld() ? GetWorld()->GetAuthGameMode<AVCGameModeBase>() : nullptr;
+	if (GameMode && !bPossessionItemsAndVitalsOwed)
+	{
+		GameMode->GiveStartingItems(this);
 	}
 #endif
 

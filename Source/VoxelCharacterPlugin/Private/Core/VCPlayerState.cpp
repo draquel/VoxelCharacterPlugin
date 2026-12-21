@@ -333,10 +333,13 @@ void AVCPlayerState::ImportSaveState(const FVCPlayerSaveState& State)
 	{
 		return;
 	}
+	// An avatar did its possession item work before this import (the world save loads on its tick, after the first
+	// spawn): the save wins, and its bag replaces the avatar's even when it is empty (G406).
+	const bool bSaveWins = bPossessionItemWorkDone;
 	PendingItemSnapshot.Reset();
 	PendingItemSnapshot.Inventory = State.Inventory;
 	PendingItemSnapshot.Equipment = State.Equipment;
-	bHasPendingItemSnapshot = !PendingItemSnapshot.IsEmpty();
+	bHasPendingItemSnapshot = !PendingItemSnapshot.IsEmpty() || bSaveWins;
 
 	Progression = State.Progression;
 	OnProgressionChanged.Broadcast(Progression);
@@ -344,17 +347,27 @@ void AVCPlayerState::ImportSaveState(const FVCPlayerSaveState& State)
 	bHasRespawnPoint = State.bHasRespawnPoint;
 	RespawnPoint = State.RespawnPoint;
 
-	// Given once per player: a save that records them given keeps them given; one from before the record (false) never
-	// takes back a gift this session already made (G406).
-	bStartingItemsGiven = bStartingItemsGiven || State.bStartingItemsGiven;
-	// The lines a gift not yet done has given go with the save's items (they replace what the avatar carries).
-	if (bStartingItemsGiven)
+	// The record of the starting items (G406). After an avatar's possession item work, the save's bag replaces what that
+	// work gave, so the save's record is taken whole and the avatar is given what it still owes (ApplyPendingSaveState):
+	// nothing for a save that gave them, the list for a save from before the record, the missing lines of a partial gift.
+	// An import before any possession (a login) has nothing of this session to replace: both records are still unset
+	// there, and the OR only keeps a session's gift from being taken back.
+	if (bSaveWins)
 	{
-		StartingItemsGivenLines.Reset();
+		bStartingItemsGiven = State.bStartingItemsGiven;
+		StartingItemsGivenLines = bStartingItemsGiven ? TArray<FVCStartingItem>() : State.StartingItemsGivenLines;
 	}
 	else
 	{
-		StartingItemsGivenLines = State.StartingItemsGivenLines;
+		bStartingItemsGiven = bStartingItemsGiven || State.bStartingItemsGiven;
+		if (bStartingItemsGiven)
+		{
+			StartingItemsGivenLines.Reset();
+		}
+		else
+		{
+			StartingItemsGivenLines = State.StartingItemsGivenLines;
+		}
 	}
 
 	ChosenAppearance = TSoftObjectPtr<UVCCharacterAppearance>(State.ChosenAppearance);

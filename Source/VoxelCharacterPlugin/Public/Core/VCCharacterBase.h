@@ -683,8 +683,8 @@ public:
 	/**
 	 * Server: a save was imported onto the player state while this avatar is already up (the world
 	 * save loads after the first spawn; mid-session loads): drop the items it carries, restore the
-	 * pending snapshot, move to the pending spawn transform (waiting for terrain collision there like
-	 * a fresh spawn) and apply the pending vitals (feature 9).
+	 * pending snapshot, give the starting items the save still owes (G406), move to the pending spawn
+	 * transform (waiting for terrain collision there like a fresh spawn) and apply the pending vitals (feature 9).
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "VoxelCharacter|Items")
 	void ApplyPendingSaveState();

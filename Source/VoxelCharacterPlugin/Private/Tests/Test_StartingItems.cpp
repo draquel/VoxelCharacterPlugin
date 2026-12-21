@@ -234,6 +234,19 @@ namespace VCStartingItemsTestHelpers
 			return Filled;
 		}
 
+		/** A save's bag entry: Count of a definition in a slot, as an item snapshot writes it. */
+		FVCSnapshotInventoryEntry EntryFor(const FPrimaryAssetId& Id, int32 Count, int32 SlotIndex) const
+		{
+			FVCSnapshotInventoryEntry Entry;
+			Entry.SlotIndex = SlotIndex;
+			if (const TSharedPtr<FJsonObject> Json = FItemSerializationUtils::SerializeItemInstance(Database->CreateItemInstance(Id, Count)))
+			{
+				const TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Entry.ItemJson);
+				FJsonSerializer::Serialize(Json.ToSharedRef(), Writer);
+			}
+			return Entry;
+		}
+
 		/** Take every item of a definition out of a bag. */
 		void RemoveAll(UInventoryComponent* Inventory, const FPrimaryAssetId& Id)
 		{
@@ -505,12 +518,18 @@ bool FVCStartingItems_NoRoomGivenLater::RunTest(const FString& Parameters)
 	{
 		TestEqual(TEXT("The save: the line given is A"), Saved.StartingItemsGivenLines[0].ItemName, FName(TEXT("ID_TestStartA")));
 	}
+	// The loaded player (the filler left out of its bag, so B has room): its avatar keeps A and is given B only.
+	Saved.Inventory.RemoveAll([](const FVCSnapshotInventoryEntry& Entry) { return Entry.ItemJson.Contains(TEXT("ID_TestStartFiller")); });
 	AVCPlayerState* Loaded = nullptr;
-	W.MakePlayer(Loaded);
+	AAIController* LoadedController = W.MakePlayer(Loaded);
 	if (TestNotNull(TEXT("The loaded player state"), Loaded))
 	{
 		Loaded->ImportSaveState(Saved);
 		TestEqual(TEXT("The loaded player state: one line given"), Loaded->StartingItemsGivenLines.Num(), 1);
+		AVCCharacterBase* LoadedAvatar = W.SpawnAvatar(LoadedController);
+		TestEqual(TEXT("The loaded avatar: A from the save, once"), W.CountOf(LoadedAvatar, IdA), 2);
+		TestEqual(TEXT("The loaded avatar: B given"), W.CountOf(LoadedAvatar, IdB), 2);
+		TestTrue(TEXT("The loaded player: recorded given"), Loaded->bStartingItemsGiven);
 	}
 
 	// Room made, possessed again: B comes, A is not given twice.
@@ -568,6 +587,122 @@ bool FVCStartingItems_SnapshotBeforeBeginPlay::RunTest(const FString& Parameters
 	W.BeginPlay();
 	TestEqual(TEXT("The snapshot's two items in the bag"), W.CountOf(Avatar, Id), 2);
 	TestFalse(TEXT("The snapshot consumed"), PS->bHasPendingItemSnapshot);
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// The world save loads after the first spawn (on its tick, once the voxel world is up), so a player's first avatar has
+// had its gift when the save's entry for the player is imported. The save wins: its record of the gift and its bag
+// replace what the gift did, and the avatar is given what the save still owes. Three saved states follow.
+// ---------------------------------------------------------------------------
+
+// A save that gave them and whose bag is empty (the torches used up): the bag ends empty, and a later session gives none.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStartingItems_LoadAfterGiftGivenEmpty, "VoxelCharacter.StartingItems.LoadAfterGiftGivenEmpty", VC_STARTING_FLAGS)
+bool FVCStartingItems_LoadAfterGiftGivenEmpty::RunTest(const FString& Parameters)
+{
+	using namespace VCStartingItemsTestHelpers;
+	FStartWorld W;
+	if (!W.IsReady(*this))
+	{
+		return false;
+	}
+	W.GameMode->StartingItems = { FVCStartingItem{ FName(TEXT("ID_Tool_Torch")), 3 } };
+
+	AVCPlayerState* PS = nullptr;
+	AAIController* Controller = W.MakePlayer(PS);
+	AVCCharacterBase* Avatar = W.SpawnAvatar(Controller);
+	if (!TestNotNull(TEXT("The avatar"), Avatar))
+	{
+		return false;
+	}
+	TestEqual(TEXT("The gift at possession: three torches"), W.CountOf(Avatar, TorchId), 3);
+
+	FVCPlayerSaveState Saved;
+	Saved.bStartingItemsGiven = true;
+	PS->ImportSaveState(Saved);
+	TestEqual(TEXT("After the load: no torches"), W.CountOf(Avatar, TorchId), 0);
+	TestEqual(TEXT("After the load: the bag is the save's (empty)"), W.InventoryOf(Avatar)->GetFilledSlotCount(), 0);
+	TestTrue(TEXT("After the load: recorded given"), PS->bStartingItemsGiven);
+
+	// The next session: the same save imported at login, before the avatar.
+	AVCPlayerState* Next = nullptr;
+	AAIController* NextController = W.MakePlayer(Next);
+	if (!TestNotNull(TEXT("The next session's player state"), Next))
+	{
+		return false;
+	}
+	Next->ImportSaveState(Saved);
+	AVCCharacterBase* NextAvatar = W.SpawnAvatar(NextController);
+	TestEqual(TEXT("The next session: no torches"), W.CountOf(NextAvatar, TorchId), 0);
+	TestTrue(TEXT("The next session: recorded given"), Next->bStartingItemsGiven);
+	return true;
+}
+
+// A save from before the record (flag false) with other items: the save's items, and the list once.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStartingItems_LoadAfterGiftOldSave, "VoxelCharacter.StartingItems.LoadAfterGiftOldSave", VC_STARTING_FLAGS)
+bool FVCStartingItems_LoadAfterGiftOldSave::RunTest(const FString& Parameters)
+{
+	using namespace VCStartingItemsTestHelpers;
+	FStartWorld W;
+	if (!W.IsReady(*this))
+	{
+		return false;
+	}
+	W.GameMode->StartingItems = { FVCStartingItem{ FName(TEXT("ID_Tool_Torch")), 3 } };
+	const FPrimaryAssetId Other = W.Define(TEXT("ID_TestSaveOther"), 10)->GetPrimaryAssetId();
+
+	AVCPlayerState* PS = nullptr;
+	AAIController* Controller = W.MakePlayer(PS);
+	AVCCharacterBase* Avatar = W.SpawnAvatar(Controller);
+	if (!TestNotNull(TEXT("The avatar"), Avatar))
+	{
+		return false;
+	}
+	TestEqual(TEXT("The gift at possession: three torches"), W.CountOf(Avatar, TorchId), 3);
+
+	FVCPlayerSaveState Saved;
+	Saved.bStartingItemsGiven = false;
+	Saved.Inventory.Add(W.EntryFor(Other, 2, 0));
+	PS->ImportSaveState(Saved);
+	TestEqual(TEXT("After the load: the save's items"), W.CountOf(Avatar, Other), 2);
+	TestEqual(TEXT("After the load: the list once"), W.CountOf(Avatar, TorchId), 3);
+	TestTrue(TEXT("After the load: recorded given"), PS->bStartingItemsGiven);
+	return true;
+}
+
+// A save of a partial gift (A given, B owed) whose bag holds A: A once, B once.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStartingItems_LoadAfterGiftPartial, "VoxelCharacter.StartingItems.LoadAfterGiftPartial", VC_STARTING_FLAGS)
+bool FVCStartingItems_LoadAfterGiftPartial::RunTest(const FString& Parameters)
+{
+	using namespace VCStartingItemsTestHelpers;
+	FStartWorld W;
+	if (!W.IsReady(*this))
+	{
+		return false;
+	}
+	const FPrimaryAssetId IdA = W.Define(TEXT("ID_TestPartialA"), 10)->GetPrimaryAssetId();
+	const FPrimaryAssetId IdB = W.Define(TEXT("ID_TestPartialB"), 1)->GetPrimaryAssetId();
+	W.GameMode->StartingItems = { FVCStartingItem{ FName(TEXT("ID_TestPartialA")), 2 }, FVCStartingItem{ FName(TEXT("ID_TestPartialB")), 2 } };
+
+	AVCPlayerState* PS = nullptr;
+	AAIController* Controller = W.MakePlayer(PS);
+	AVCCharacterBase* Avatar = W.SpawnAvatar(Controller);
+	if (!TestNotNull(TEXT("The avatar"), Avatar))
+	{
+		return false;
+	}
+	TestEqual(TEXT("The gift at possession: A"), W.CountOf(Avatar, IdA), 2);
+	TestEqual(TEXT("The gift at possession: B"), W.CountOf(Avatar, IdB), 2);
+
+	FVCPlayerSaveState Saved;
+	Saved.bStartingItemsGiven = false;
+	Saved.StartingItemsGivenLines = { FVCStartingItem{ FName(TEXT("ID_TestPartialA")), 2 } };
+	Saved.Inventory.Add(W.EntryFor(IdA, 2, 0));
+	PS->ImportSaveState(Saved);
+	TestEqual(TEXT("After the load: A once"), W.CountOf(Avatar, IdA), 2);
+	TestEqual(TEXT("After the load: B once"), W.CountOf(Avatar, IdB), 2);
+	TestTrue(TEXT("After the load: recorded given"), PS->bStartingItemsGiven);
+	TestEqual(TEXT("After the load: no lines kept"), PS->StartingItemsGivenLines.Num(), 0);
 	return true;
 }
 

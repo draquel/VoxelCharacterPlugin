@@ -1586,8 +1586,12 @@ its components began play. A line the bag has no room for is owed: the gift is n
 (`AVCPlayerState::StartingItemsGivenLines`, saved as `FVCPlayerSaveState::StartingItemsGivenLines`), and a later
 possession gives only the lines still missing. A respawned avatar keeps the
 same player state, so it gets none; the record is saved with the player (`FVCPlayerSaveState::bStartingItemsGiven`, in
-the document by reflection), so a loaded player who was given them gets none, and a load never clears a gift already
-made in the session. An empty list is a gift too (of nothing). A name the item database lacks gives nothing for its line,
+the document by reflection), so a loaded player who was given them gets none. The world save loads on its tick, after
+the first spawn, so the first avatar has had its gift when the player's entry is imported: once an avatar has done its
+possession item work (`AVCPlayerState::bPossessionItemWorkDone`, server only, not saved), the save wins. Its record of
+the gift is taken whole, its bag replaces the avatar's (an empty one too), and `ApplyPendingSaveState` then gives what
+the save still owes: nothing, the whole list for a save from before the record, the missing lines of a partial gift. An
+import before any possession (a login) keeps a gift the session already made (the records are OR-ed). An empty list is a gift too (of nothing). A name the item database lacks gives nothing for its line,
 with a Warning; without the inventory plugin nothing is given. A save from before the record gives the player the list
 once. The engine's `CopyProperties` is not overridden (no saved field of the player state is), so a seamless travel
 carries the record only through the save. Outside Shipping, `vc.StartingItems` (`Name:Count+Name:Count`, for example
