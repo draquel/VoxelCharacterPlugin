@@ -159,6 +159,13 @@ calls.
   inventory, equipment, rest and crafting change through the owning plugin's server path. Clients predict visuals only
   (cracks, the ghost).
 - Voxel edits are not replicated to clients (a VoxelWorlds gap); do not build client logic that assumes they are.
+- **A seated character** (`CHARACTER_SYSTEM.md`, "Seated"; the vehicle plan's P3b). The plugin names no vehicle class:
+  a seat is `ICGFSeatInterface`, the character is `ICGFSeatOccupantInterface`. What a seated player may do is one
+  table (`VCSeatRules::Allows`), asked through `MayDoSeated` by the input handler and again by the server's request:
+  a new action of the character gets a row there and both checks, as it gets an `IsIncapacitated` check. Every way
+  out of a seat ends through `UndoSeat` (attached, movement, collision, tags, view and visibility back together);
+  a new way for a character to leave the world or lose its controller calls `ForceLeaveSeat` first. Nothing moves a
+  seated character but its seat: no movement mode is set while seated, and a teleport leaves the seat first.
 
 ### UI
 

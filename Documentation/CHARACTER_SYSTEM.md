@@ -68,6 +68,7 @@ Paths are under `Source/VoxelCharacterPlugin/Public/` (headers) and `Private/` (
 | `Core/VCCharacterBase_Spawn.cpp` | The terrain wait (`FreezeForTerrainWait`, `InitiateChunkBasedWait`, `PlaceOnTerrainAndResume`), world safety (`TickWorldSafety`, `IsOutOfWorld`, `FellOutOfWorld`, `RecoverFromMissingTerrain`, `GetLastSafeLocation`), `FaceRotation` |
 | `Core/VCCharacterBase_Moves.cpp` | The moves the owner plays at its input and the server plays from one request (the sword moves plan, D165): `Server_RequestMove`, `ActivateMove`; the dodge and the roll (`TryStartDodge`, `IsFacingLockedToView`, `CanJumpInternal`) |
 | `Core/VCCharacterBase_Surface.cpp` | Placing, the chop aim and chopping (scatter and voxel trees), radial ragdolls, mining speed, rest, sleep and crafting requests |
+| `Core/VCCharacterBase_Seat.cpp` | The seated state ("Seated"): entering and leaving a seat, the replicated seat reference, a seat that arrives late or goes, the forced leaves, the place a save keeps, what a role allows (`MayDoSeated`), the seat's view and prompt |
 | `Core/VCPlayerController.cpp` | Input contexts, rotation, persistent widgets, panels, toasts, objective text, the world map and pause menu |
 | `Core/VCPlayerController_Items.cpp` | The click-to-move state machine, held visuals, the item cursor |
 | `Core/VCPlayerController_VoxelEdit.cpp` | `Server_RequestVoxelModification`, `IsVoxelInEditReach`, `WouldPlaceTrapPawn`, `DigVoxelAt`, gathering, `ChopScatterAt`, `ChopVoxelTreeAt`, the crafting and campsite panels, the client notifications |
@@ -1362,6 +1363,76 @@ a dropped item and a dead body's part stay in their column). The game module's `
 (the in-editor gate) swims a client down a river against a dedicated server and counts the server's corrections
 against the same swim in a lake.
 
+## Seated
+
+A character can sit in a seat: anything that implements CommonGameFramework's `ICGFSeatInterface` (the vehicle
+framework's seats; `Plugins/VehicleFramework/Documentation/VEHICLE_FRAMEWORK.md`). The character is the occupant,
+`ICGFSeatOccupantInterface`, and names no vehicle class. The seat decides who sits and when they leave; the character
+does the sitting (the vehicle plan's P3b; D295, D298, D299). The code is `Private/Core/VCCharacterBase_Seat.cpp`.
+
+**A seated character is the real character, attached** (D298). On every machine its root, the capsule, is attached to
+what the seat names at the seat's place; its movement is off (`UVCMovementComponent::SetSeated`: mode none, and no
+other mode can be set while seated; on the server no movement correction is sent), its own collision is off (the
+actor's switch, so the capsule keeps its profile), and it holds `State.Seated` with its role's tag. Its velocity is
+the seat's (`GetVelocity`), and it does not turn with the view. The player still possesses it (D278): the vehicle is
+never possessed.
+
+**Which seat** replicates on the character as `FCGFSeatRef` (the seat's owner, the seat's name, the role). The role
+is in the reference, so the rules below hold on a machine before the vehicle has arrived there.
+
+- **A seat that is not there yet** (a late joiner, a vehicle that comes into range after its occupant): the character
+  is held (movement and collision off) and hidden, never shown standing where the server last had it on foot, and is
+  attached and shown the frame the seat resolves (`TickSeat`).
+- **Leaving** is the seat's call into `LeaveSeat` with the place to stand. The server clears the reference, detaches,
+  puts the character at the place and turns movement and collision back on. The owning client hears the place by
+  name (`Client_StandAt`, reliable) and not from a movement correction; the cleared reference and that call reach it
+  in either order, and it stays held in its seat until it has both (1 s at most, then it stands where it is). Other
+  machines detach and let movement replication place it.
+- **A seat that goes without a word** (its owner destroyed, the seat removed): the server forces the leave at its
+  next tick; a client stands the character when the reference clears.
+
+**What a seated player may do** is one table, `VCSeatRules::Allows(role, action)`, asked through
+`AVCCharacterBase::MayDoSeated` by every input handler, every server request of the character and the controller's
+panels:
+
+| Action (`EVCSeatAction`) | Driver | Passenger |
+|---|---|---|
+| `Consume` (eat or drink from the hotbar) | no | yes |
+| `InventoryPanel`, `Map` | no | yes |
+| `Combat`, `Weapons` (draw, sheathe, equip), `Edit` (dig, build, place), `UseOther`, `Drop`, `Craft`, `Interact`, `Move`, `ViewToggle` | no | no |
+
+A passenger's hands are free for its own things and the driver's are on the wheel (D295). On sitting down, what the
+hands and legs were doing ends (a swing, a draw, a block, a channel, edit mode), the weapons in hand are shown put
+away, the panels the role refuses shut, and the body is shown to its own player whatever the view mode. The seated
+tags block the abilities on the owning client as the dead and downed tags do. The server refuses a seated player's
+own requests of the character (combat, edits, drops, crafting, rest points) and, through
+`ICGFInteractionSourceInterface::IsInteractionRefused`, every interaction; the inventory's and the equipment's own
+requests are refused on the client only (G525).
+
+**Input while seated.** The look input goes to the seat (`AddSeatLook`: a vehicle's chase camera). The interact key
+asks to leave: `CanLeaveSeatNow` on the client first, then `Server_RequestLeaveSeat`, where the seat's rule decides
+again whatever the client saw; a refusal comes back as the seat's line in a toast. The prompt shows the seat's line
+("Get out", or the seat's reason why not), asked again twice a second as the car speeds up and slows down
+(`AVCPlayerController::ShowSeatPrompt`). The player's view is the seat's view target, blended to and from over 0.3 s.
+
+**The pose.** `UVCAnimInstance::bIsSeated` and `SeatedPose` (the seat's pose, `GetAnimSeatedPose`): the graphs play
+the pose in place of everything before the output, blended in over 0.2 s, and the instance zeroes locomotion, the
+slots and the IK while seated. `Scripts/setup_character_seated.py` makes the stand-in pose
+(`/Game/CharacterAnimation/Seated/AS_VCSeated`) and puts the branch before the output of each of the three graphs.
+
+**Leaves nobody asked for** (`ForceLeaveSeat`, server): dying and going down (before the corpse is made, so the body
+lies beside the car), the controller going (a disconnect, an unpossess), falling out of the world, a save applied to
+the character, the body's destruction. An NPC gives up a target that sits down and finds none that is seated (a
+seated character has no collision to hit; `VoxelCharacter.Seat.NPCForgets`). A save never stores a place in a seat: `GetSaveTransform` is where
+the character would stand if it got out now, and the player state records that.
+
+Tests: `VoxelCharacter.Seat.*` with a test seat (`UVCTestSeat`), no vehicle: `EnterAttaches`, `EnterRefused`,
+`LeaveRestores`, `LeaveOrder`, `LateSeat`, `SeatGone`, `DiesSeated`, `ControllerGoes`, `SavePlace`, `Tags`,
+`Velocity`, `FaceRotationHeld`, `Rules`, `AbilitiesBlocked`, `ServerRefusals`, `KeysRefused`, `InteractKeyLeaves`,
+`LookGoesToSeat`, `CancelsOnEnter`, `DrawHeldOnEntering`, `HeldVisualsHidden`, `BodyShown`, `CanInteractNow`,
+`NPCForgets`, `PoseInput`, `PoseOnGraphs`. With the vehicle: the game module's `VoxelEngine.Replication.Seats` and
+`Scripts/qa/vehicle_seats.py`.
+
 ## Input
 
 Enhanced Input only. `UVCInputConfig` holds the actions (`IA_Move`, `IA_Look`, `IA_Jump`, `IA_Interact`,
@@ -1864,4 +1935,4 @@ machine's `Locomotion.ClipChoice`, `StanceWeight`, `SetChange` (L1), `States`, `
 a shooting range and a kit that hands out every held item): the game module's `vox.Lane` runs the lane hands-free with
 the foot slide per leg, `vox.Stop` measures a stop, `vox.FootSlide` the planted feet's drift; the QA rows are area F13.
 The dodge and the roll (the sword moves plan's F): `Combat.Dodge.ChooseMove`, `.Cost`, `.Immunity`, `.CancelsSwing`,
-`.AttackAfter` and `Movement.MontageCarriesCapsule`.
+`.AttackAfter` and `Movement.MontageCarriesCapsule`. The seated state's `Seat.*` (the vehicle plan's P3b; "Seated").
