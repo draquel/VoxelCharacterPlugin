@@ -1591,7 +1591,11 @@ the first spawn, so the first avatar has had its gift when the player's entry is
 possession item work (`AVCPlayerState::bPossessionItemWorkDone`, server only, not saved), the save wins. Its record of
 the gift is taken whole, its bag replaces the avatar's (an empty one too), and `ApplyPendingSaveState` then gives what
 the save still owes: nothing, the whole list for a save from before the record, the missing lines of a partial gift. An
-import before any possession (a login) keeps a gift the session already made (the records are OR-ed). An empty list is a gift too (of nothing). A name the item database lacks gives nothing for its line,
+import before any possession (a login) keeps a gift the session already made (the records are OR-ed). A load command
+during a session is such an import too: the save wins and its bag replaces the avatar's, even when the saved bag is
+empty. A line of the list is identified by its item and its count, so for a player still owed a line a changed count
+is a new line and is given again. A player who reconnects before any save was written gets the list again: the
+login imports only from the save, and the departed entry kept for the next save is dropped (G472). An empty list is a gift too (of nothing). A name the item database lacks gives nothing for its line,
 with a Warning; without the inventory plugin nothing is given. A save from before the record gives the player the list
 once. The engine's `CopyProperties` is not overridden (no saved field of the player state is), so a seamless travel
 carries the record only through the save. Outside Shipping, `vc.StartingItems` (`Name:Count+Name:Count`, for example
