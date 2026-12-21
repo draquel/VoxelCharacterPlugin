@@ -1440,7 +1440,12 @@ Enhanced Input only. `UVCInputConfig` holds the actions (`IA_Move`, `IA_Look`, `
 `IA_ScrollHotbar`, `IA_Drop`, `IA_Use` (F), `IA_Sheathe` (R), `IA_CycleWeapon` (X), `IA_ToggleEditMode` (B), `IA_Craft` (C), `IA_Sprint` (Shift), `IA_Crouch`
 (Ctrl), `IA_Pause` (P), `IA_SecondaryAttack` (the middle mouse button, the gamepad's right shoulder)) and two mapping contexts: `IMC_Gameplay` at priority 0, always on, and `IMC_UI` at 1 while an
 inventory or menu is open (cursor shown). The asset is the controller's `InputConfig`; the character binds the actions,
-the controller adds the contexts. The secondary action is bound on its release too (C3): held with a ranged weapon in
+the controller adds the contexts: the gameplay context on the machine that owns the player, in `OnPossess` for a
+server's own player and in `AcknowledgePossession` for a player joined to a server (G532: until the vehicle plan's P4
+only the server added it, so a joined player had none of the game's keys). The interact keys are two (P4, D305):
+`IA_Interact` (E) and `IA_InteractAlt` (G), each bound on its press and its release and passed to the interaction
+component's `PressInteract` and `ReleaseInteract`, which pick the option the targeted point offers on that key, start
+and end its hold, and repeat a repeating hold while the key is down. Taking a seat ends a running hold. The secondary action is bound on its release too (C3): held with a ranged weapon in
 hand it aims ("The bow" › Aiming), held with a shield in the off hand it guards ("GAS" › Damage pipeline, Block), in edit
 mode it places. `PressSecondaryAction` / `ReleaseSecondaryAction` run it for scripts. The secondary attack
 (`IA_SecondaryAttack`, D166) swings the sword's other branch of the combo ("GAS" › The sword's attack flow): with a melee
