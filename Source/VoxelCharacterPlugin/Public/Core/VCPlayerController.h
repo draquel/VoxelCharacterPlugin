@@ -337,7 +337,10 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	virtual void OnPossess(APawn* InPawn) override;
-	/** The owning client's side of a possession (remote clients): the view is levelled as in OnPossess. */
+	/**
+	 * The owning machine's side of a possession: the view is levelled as in OnPossess, and the gameplay mapping context is
+	 * added, which OnPossess (the server only) cannot do for a player joined to a server.
+	 */
 	virtual void AcknowledgePossession(APawn* P) override;
 	virtual void OnUnPossess() override;
 	/** Remote players: the engine destroys the pawn here before Logout; the player state keeps its items / transform / vitals first (feature 9). */

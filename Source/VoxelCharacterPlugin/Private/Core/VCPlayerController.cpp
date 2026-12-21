@@ -170,6 +170,14 @@ void AVCPlayerController::AcknowledgePossession(APawn* P)
 {
 	Super::AcknowledgePossession(P);
 	bLevelViewInGravity = true;
+
+	// The keys of a player joined to a server: OnPossess runs on the server only, so the owning machine adds the
+	// gameplay mapping context here, where it learns of its pawn. A context already there (a host's own player) stays
+	// as it is (G532).
+	if (P && IsLocalController() && InputConfig && InputConfig->IMC_Gameplay)
+	{
+		AddInputMappingContext(InputConfig->IMC_Gameplay, 0);
+	}
 }
 
 void AVCPlayerController::PawnLeavingGame()

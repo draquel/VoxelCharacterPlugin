@@ -1646,7 +1646,14 @@ protected:
 	void Input_StopSprint(const FInputActionValue& Value);
 	void Input_StartCrouch(const FInputActionValue& Value);
 	void Input_StopCrouch(const FInputActionValue& Value);
+	/** IA_Interact down: seated, the way out (D299); on foot, the targeted point's first option (a hold option starts its hold). */
 	void Input_Interact(const FInputActionValue& Value);
+	/** IA_Interact up: the hold the key started ends. */
+	void Input_InteractReleased(const FInputActionValue& Value);
+	/** IA_InteractAlt down: on foot, the targeted point's alternate option; seated, nothing. */
+	void Input_InteractAlt(const FInputActionValue& Value);
+	/** IA_InteractAlt up: the hold the key started ends. */
+	void Input_InteractAltReleased(const FInputActionValue& Value);
 	void Input_ToggleView(const FInputActionValue& Value);
 	void Input_PrimaryAction(const FInputActionValue& Value);
 	/** IA_Dodge: TryStartDodge (D170). */

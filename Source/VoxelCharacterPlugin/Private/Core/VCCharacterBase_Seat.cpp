@@ -282,6 +282,14 @@ void AVCCharacterBase::HoldForSeat()
 	// What the hands and the legs were doing ends (D295), the body is shown to its own player and the hands shown empty.
 	EndActionsForSeat();
 	UpdateMeshVisibility();
+#if WITH_INTERACTION_PLUGIN
+	// A hold under way ends, on the server (its own count for this player) and on the owner (its bar): a seated
+	// character interacts with nothing.
+	if (InteractionComponent)
+	{
+		InteractionComponent->CancelChanneledInteraction();
+	}
+#endif
 	if (IsLocallyControlled())
 	{
 #if WITH_INTERACTION_PLUGIN
