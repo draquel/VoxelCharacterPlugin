@@ -71,6 +71,8 @@ Paths are under `Source/VoxelCharacterPlugin/Public/` (headers) and `Private/` (
 | `Core/VCCharacterBase_Seat.cpp` | The seated state ("Seated"): entering and leaving a seat, the replicated seat reference, a seat that arrives late or goes, the forced leaves, the place a save keeps, what a role allows (`MayDoSeated`), the seat's view and prompt |
 | `Core/VCPlayerController.cpp` | Input contexts, rotation, persistent widgets, panels, toasts, objective text, the world map and pause menu |
 | `Core/VCPlayerController_Items.cpp` | The click-to-move state machine, held visuals, the item cursor |
+| `Core/VCPlayerController_Container.cpp` | The container screen: opened and closed by the pawn inventory's notices, Esc, the toast for a refused move |
+| `UI/VCItemClicks.cpp`, `UI/VCContainerWidget.cpp` | What a click on an inventory slot does, as a function of what is held and the two inventories; the container's panel and title |
 | `Core/VCPlayerController_VoxelEdit.cpp` | `Server_RequestVoxelModification`, `IsVoxelInEditReach`, `WouldPlaceTrapPawn`, `DigVoxelAt`, gathering, `ChopScatterAt`, `ChopVoxelTreeAt`, the crafting and campsite panels, the client notifications |
 
 ## GAS
@@ -1874,7 +1876,8 @@ class.
   icon per carried weapon in the sheaths' order, the drawn one lit blue, the R / X hint; display only, rebound with the
   vitals to each possessed character; the equipment sheathing plan), and an optional clock
   (`ClockWidgetClass`; the demo uses WorldClockPlugin's widget, this plugin never reads the time).
-- On demand: the inventory and equipment panels, the item cursor, the world map (`ToggleWorldMapUI`), the pause menu
+- On demand: the inventory and equipment panels, the container screen, the item cursor, the world map
+  (`ToggleWorldMapUI`), the pause menu
   (`IA_Pause`), the crafting panel and the campsite panel.
 - Place widgets with anchors, alignment and padding; never `SetPositionInViewport` on a bottom-anchored widget. Check the
   HUD with `Shot showui` (plain `Shot` and Claudius' `pie_screenshot` omit UMG).
@@ -1885,6 +1888,29 @@ equipment to inventory `TryUnequipToInventory`, then a swap to the clicked slot;
 slot or a right click cancel. Slots under 9 are the hotbar, the rest the panel. `BindSlotClickDelegates` runs once,
 after both panels exist (`bSlotDelegatesBound`). `CancelHeldState` clears the right visual and hides the cursor.
 
+**The container screen** (`VCPlayerController_Container.cpp`, `UVCContainerWidget`; the vehicle system plan's P5a,
+2026-12-21). The controller follows its pawn's inventory (from `SetPawn`). When that inventory says the server opened
+a container to the player (`OnContainerOpened`), `OpenContainerUI` shows the container's panel on the left
+(`UVCContainerWidget`: an `UInventoryPanelWidget` over the container's inventory, under a title of the container's
+`DisplayName` and its filled and total slots, "Trunk  2 / 12") and the player's inventory panel on the right, with the
+mouse free. The equipment panel is not shown; the plain inventory screen, the crafting panel and the campsite panel
+close, and whatever was on the cursor goes back first. Esc and the inventory key close it (`CloseContainerUI(true)`:
+the screen hides at once and the server is asked through the inventory's `RequestCloseContainer`); the inventory key
+with a container open does not open the inventory screen on top. A close by the server (`OnContainerClosed`: the
+player walked away, the car moved) hides the screen and puts a held item back.
+
+A click is decided by `VCItemClicks::Decide` (`UI/VCItemClicks.h`): a function of what is held, the slot clicked and
+the two inventories that reads no world state, so it is tested without a screen; `ClickInventorySlot` carries the
+decision out. Inside the player's own inventory the swap is as above. Across the two panels, and inside the container,
+the held stack goes by the inventory's `TryTransferItem`: an empty slot takes it, an occupied one exchanges
+(`ITEM_INVENTORY_SYSTEM.md`, "Containers"). Shift-click sends the clicked stack to the other side, wherever it fits;
+the hotbar is the player's side. A double click uses an item of the player's own inventory only. Worn equipment goes
+through the inventory first: held equipment clicked onto a container's slot is refused ("That cannot go in there"). A
+move the server refuses says so in a toast (`VCItemClicks::RefusalText`: "No room", or "It is closed" for a request
+that arrived after the container closed), only while the screen is open or within 2 seconds of its closing. Moves are
+not predicted: the panels change when the server's slots arrive. Tests: `VoxelCharacter.ItemClicks.*` (the decisions,
+the clicks carried out against two inventories, the screen opened and closed by the inventory's notices, the other
+panels). Esc and the screen's look are a hand pass: no headless test draws them.
 **Maps.** The minimap and world map, the planet's tangent-plane minimap and globe, the marker registry and the
 minimap's refill rule (G64): `MAP_UI_WIDGETS.md`.
 
