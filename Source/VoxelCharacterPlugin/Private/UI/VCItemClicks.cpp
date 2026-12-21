@@ -6,36 +6,64 @@ namespace VCItemClicks
 {
 	FResult Decide(const FHeld& Held, const FClick& Click, const UInventoryComponent* Own, const UInventoryComponent* Container)
 	{
+		// A slot counts only while its inventory is one of the two on screen: a container can close, or give way to
+		// another, between two clicks.
+		const auto IsOnScreen = [Own, Container](const UInventoryComponent* Inventory)
+		{
+			return Inventory && (Inventory == Own || Inventory == Container);
+		};
+
 		FResult Result;
 		if (Held.Source == EVCHeldSource::None)
 		{
-			if (Click.Inventory && Click.bSlotHasItem)
+			if (!IsOnScreen(Click.Inventory) || !Click.bSlotHasItem)
 			{
-				Result.Action = EAction::PickUp;
-				Result.From = Click.Inventory;
-				Result.FromSlot = Click.Slot;
+				return Result;
 			}
+			Result.From = Click.Inventory;
+			Result.FromSlot = Click.Slot;
+			// Shift sends the item to the other panel, wherever it fits. With one panel it is a plain click.
+			if (Click.bShift && Own && Container && Own != Container)
+			{
+				Result.Action = EAction::QuickMove;
+				Result.To = Click.Inventory == Own ? Container : Own;
+				return Result;
+			}
+			Result.Action = EAction::PickUp;
 			return Result;
 		}
 
 		if (Held.Source == EVCHeldSource::Equipment)
 		{
-			Result.Action = EAction::UnequipToInventory;
-			Result.To = Own;
-			Result.ToSlot = Click.Slot;
+			if (Own && Click.Inventory == Own)
+			{
+				Result.Action = EAction::UnequipToInventory;
+				Result.To = Own;
+				Result.ToSlot = Click.Slot;
+			}
+			else if (Container && Click.Inventory == Container)
+			{
+				// Worn equipment goes to the player's own inventory first.
+				Result.Action = EAction::Refuse;
+			}
+			else
+			{
+				Result.Action = EAction::PutBack;
+			}
 			return Result;
 		}
 
-		if (Click.Inventory == Held.Inventory && Click.Slot == Held.Slot)
+		const bool bSameSlot = Click.Inventory == Held.Inventory && Click.Slot == Held.Slot;
+		if (bSameSlot || !IsOnScreen(Held.Inventory) || !IsOnScreen(Click.Inventory))
 		{
 			Result.Action = EAction::PutBack;
 			return Result;
 		}
-		Result.Action = EAction::SwapOwnSlots;
-		Result.From = Own;
+		Result.From = Held.Inventory;
 		Result.FromSlot = Held.Slot;
-		Result.To = Own;
+		Result.To = Click.Inventory;
 		Result.ToSlot = Click.Slot;
+		Result.Action = (Held.Inventory == Own && Click.Inventory == Own) ? EAction::SwapOwnSlots : EAction::Transfer;
 		return Result;
 	}
 

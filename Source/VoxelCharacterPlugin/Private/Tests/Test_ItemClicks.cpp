@@ -87,6 +87,76 @@ bool FVCItemClicksOwnInventoryTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+VC_CLICK_TEST(FVCItemClicksAcrossPanelsTest, "AcrossPanels")
+bool FVCItemClicksAcrossPanelsTest::RunTest(const FString& Parameters)
+{
+	using namespace VCItemClickTests;
+	const FInventories I;
+
+	Is(*this, TEXT("Held from own, an empty container slot"), Decide(HeldFrom(I.Own, 3), ClickOn(I.Container, 2, false), I.Own, I.Container), EAction::Transfer, I.Own, 3, I.Container, 2);
+	Is(*this, TEXT("Held from own, an occupied container slot"), Decide(HeldFrom(I.Own, 3), ClickOn(I.Container, 2, true), I.Own, I.Container), EAction::Transfer, I.Own, 3, I.Container, 2);
+	Is(*this, TEXT("Held from the container, an empty own slot"), Decide(HeldFrom(I.Container, 1), ClickOn(I.Own, 8, false), I.Own, I.Container), EAction::Transfer, I.Container, 1, I.Own, 8);
+	Is(*this, TEXT("Held from the container, an occupied own slot"), Decide(HeldFrom(I.Container, 1), ClickOn(I.Own, 8, true), I.Own, I.Container), EAction::Transfer, I.Container, 1, I.Own, 8);
+	Is(*this, TEXT("Held from the container, another container slot"), Decide(HeldFrom(I.Container, 1), ClickOn(I.Container, 4, true), I.Own, I.Container), EAction::Transfer, I.Container, 1, I.Container, 4);
+	Is(*this, TEXT("The held container slot clicked again"), Decide(HeldFrom(I.Container, 1), ClickOn(I.Container, 1, true), I.Own, I.Container), EAction::PutBack);
+
+	// With a container open the player's own slots still change places among themselves, and an item is picked up from either panel.
+	Is(*this, TEXT("Held from own, another own slot"), Decide(HeldFrom(I.Own, 3), ClickOn(I.Own, 7, true), I.Own, I.Container), EAction::SwapOwnSlots, I.Own, 3, I.Own, 7);
+	Is(*this, TEXT("Nothing held, a container item clicked"), Decide(Nothing(), ClickOn(I.Container, 2, true), I.Own, I.Container), EAction::PickUp, I.Container, 2);
+	Is(*this, TEXT("Nothing held, an empty container slot clicked"), Decide(Nothing(), ClickOn(I.Container, 2, false), I.Own, I.Container), EAction::None);
+	return true;
+}
+
+VC_CLICK_TEST(FVCItemClicksQuickMoveTest, "QuickMove")
+bool FVCItemClicksQuickMoveTest::RunTest(const FString& Parameters)
+{
+	using namespace VCItemClickTests;
+	const FInventories I;
+
+	Is(*this, TEXT("Shift on an own item, a container open"), Decide(Nothing(), ClickOn(I.Own, 3, true, true), I.Own, I.Container), EAction::QuickMove, I.Own, 3, I.Container, INDEX_NONE);
+	Is(*this, TEXT("Shift on a container item"), Decide(Nothing(), ClickOn(I.Container, 2, true, true), I.Own, I.Container), EAction::QuickMove, I.Container, 2, I.Own, INDEX_NONE);
+	Is(*this, TEXT("Shift on an empty slot"), Decide(Nothing(), ClickOn(I.Own, 3, false, true), I.Own, I.Container), EAction::None);
+	Is(*this, TEXT("Shift with no container open"), Decide(Nothing(), ClickOn(I.Own, 3, true, true), I.Own, nullptr), EAction::PickUp, I.Own, 3);
+	Is(*this, TEXT("Shift while something is held"), Decide(HeldFrom(I.Own, 3), ClickOn(I.Container, 2, true, true), I.Own, I.Container), EAction::Transfer, I.Own, 3, I.Container, 2);
+	Is(*this, TEXT("Shift on the held slot"), Decide(HeldFrom(I.Own, 3), ClickOn(I.Own, 3, true, true), I.Own, I.Container), EAction::PutBack);
+	// The player has no inventory of its own (no pawn): there is nowhere to move a container's item to.
+	Is(*this, TEXT("Shift on a container item, no own inventory"), Decide(Nothing(), ClickOn(I.Container, 2, true, true), nullptr, I.Container), EAction::PickUp, I.Container, 2);
+	return true;
+}
+
+VC_CLICK_TEST(FVCItemClicksEquipmentTest, "Equipment")
+bool FVCItemClicksEquipmentTest::RunTest(const FString& Parameters)
+{
+	using namespace VCItemClickTests;
+	const FInventories I;
+
+	Is(*this, TEXT("Held from equipment, a container slot clicked"), Decide(HeldEquipment(), ClickOn(I.Container, 2, false), I.Own, I.Container), EAction::Refuse);
+	Is(*this, TEXT("Held from equipment, an own slot clicked, a container open"), Decide(HeldEquipment(), ClickOn(I.Own, 5, false), I.Own, I.Container), EAction::UnequipToInventory, nullptr, INDEX_NONE, I.Own, 5);
+
+	TestFalse(TEXT("A double click on a container's slot uses nothing"), UsesOnDoubleClick(I.Container, I.Own));
+	TestTrue(TEXT("A double click on an own slot uses the item, a container open or not"), UsesOnDoubleClick(I.Own, I.Own));
+	return true;
+}
+
+VC_CLICK_TEST(FVCItemClicksStaleContainerTest, "StaleContainer")
+bool FVCItemClicksStaleContainerTest::RunTest(const FString& Parameters)
+{
+	using namespace VCItemClickTests;
+	const FInventories I;
+
+	// The container closed, or another opened, between the two clicks: the held slot is in an inventory that is neither
+	// panel's now. Nothing is moved and the cursor is cleared.
+	Is(*this, TEXT("Held from a container that closed, an own slot clicked"), Decide(HeldFrom(I.Other, 1), ClickOn(I.Own, 4, false), I.Own, nullptr), EAction::PutBack);
+	Is(*this, TEXT("Held from a container that was replaced, the new one's slot clicked"), Decide(HeldFrom(I.Other, 1), ClickOn(I.Container, 4, false), I.Own, I.Container), EAction::PutBack);
+	Is(*this, TEXT("Held from a container that was replaced, an own slot clicked"), Decide(HeldFrom(I.Other, 1), ClickOn(I.Own, 4, true), I.Own, I.Container), EAction::PutBack);
+	// A click that comes from a panel still on screen for an inventory that is no longer either one.
+	Is(*this, TEXT("Held from own, a slot of an inventory that is neither"), Decide(HeldFrom(I.Own, 3), ClickOn(I.Other, 4, false), I.Own, I.Container), EAction::PutBack);
+	Is(*this, TEXT("Nothing held, an item of an inventory that is neither"), Decide(Nothing(), ClickOn(I.Other, 4, true), I.Own, I.Container), EAction::None);
+	// The player's pawn is gone (no own inventory): nothing to swap.
+	Is(*this, TEXT("Held from an inventory, no own inventory"), Decide(HeldFrom(I.Other, 3), ClickOn(I.Other, 4, true), nullptr, nullptr), EAction::PutBack);
+	return true;
+}
+
 #undef VC_CLICK_TEST
 
 #endif // WITH_AUTOMATION_TESTS && WITH_INVENTORY_PLUGIN
