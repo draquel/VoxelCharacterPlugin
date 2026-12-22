@@ -841,6 +841,64 @@ void UVCActionMontageComponent::HandleRevived()
 	PlayActionForEveryone(EVCAnimAction::Revive);
 }
 
+bool UVCActionMontageComponent::CanKnockDown() const
+{
+	const UVCActionAnimSet* Set = GetCurrentActionAnimSet();
+	return Set && Set->CanKnockDown();
+}
+
+void UVCActionMontageComponent::ShowKnockDown(EVCHitDirection Side, bool bFromItsEnd)
+{
+	++ActionsPlayed;
+	LastAction = EVCAnimAction::KnockDown;
+
+	UAnimMontage* Montage = GetMontage(EVCAnimAction::KnockDown, static_cast<int32>(Side));
+	UAnimInstance* AnimInstance = Montage ? GetBodyAnimInstance() : nullptr;
+	if (!AnimInstance)
+	{
+		return;
+	}
+	KnockDownMontage = Montage;
+	// Falling or lying already (the state told twice, as a replicated value and its first sight): left as it is.
+	if (AnimInstance->Montage_IsPlaying(Montage))
+	{
+		return;
+	}
+	if (!bFromItsEnd)
+	{
+		AnimInstance->Montage_Play(Montage, 1.f);
+		return;
+	}
+	// A machine that learns late shows the lying pose at once: the montage from its end, with no blend-in. It holds there
+	// as the fall does once played out (the recipe's montages have no auto blend-out).
+	AnimInstance->Montage_PlayWithBlendSettings(Montage, FMontageBlendSettings(0.f), 1.f, EMontagePlayReturnType::MontageLength,
+		Montage->GetPlayLength());
+}
+
+float UVCActionMontageComponent::PlayGetUpForEveryone(EVCHitDirection Side)
+{
+	if (!GetOwner() || !GetOwner()->HasAuthority())
+	{
+		return 0.f;
+	}
+	// Sent as a revive's get-up (HandleRevived): one unreliable multicast, which also plays it on this machine when it
+	// draws the character. Its blend-in takes the body out of the held fall, which is in the same montage group.
+	PlayActionForEveryone(EVCAnimAction::GetUp, static_cast<int32>(Side));
+	const UAnimMontage* Montage = GetMontage(EVCAnimAction::GetUp, static_cast<int32>(Side));
+	return Montage ? Montage->GetPlayLength() : DefaultGetUpSeconds;
+}
+
+void UVCActionMontageComponent::StopKnockDown()
+{
+	UAnimMontage* Montage = KnockDownMontage.Get();
+	UAnimInstance* AnimInstance = Montage ? GetBodyAnimInstance() : nullptr;
+	if (AnimInstance && AnimInstance->Montage_IsPlaying(Montage))
+	{
+		AnimInstance->Montage_Stop(Montage->GetDefaultBlendOutTime(), Montage);
+	}
+	KnockDownMontage.Reset();
+}
+
 void UVCActionMontageComponent::Multicast_PlayAction_Implementation(EVCAnimAction Action, uint8 Variant, float PlayRate, bool bOwnerPlayedIt)
 {
 	// A dedicated server draws nothing, but plays a montage with root motion so its movement takes the lunge as the
