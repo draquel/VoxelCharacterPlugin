@@ -510,6 +510,8 @@ void AVCPlayerController::ToggleCraftingUI()
 	bCraftingOpen = !bCraftingOpen;
 	if (bCraftingOpen)
 	{
+		// One screen at a time: an open container gives way, and the server closes it.
+		CloseContainerUI(true);
 		if (!CraftingPanelWidget)
 		{
 			TSubclassOf<UUserWidget> ClassToUse = CraftingPanelWidgetClass ? CraftingPanelWidgetClass : TSubclassOf<UUserWidget>(UVCCraftingPanelWidget::StaticClass());
@@ -536,7 +538,7 @@ void AVCPlayerController::ToggleCraftingUI()
 		{
 			CraftingPanelWidget->RemoveFromParent();
 		}
-		if (!bInventoryOpen)
+		if (!bInventoryOpen && !bContainerOpen)
 		{
 			SetGameInputMode();
 		}
@@ -553,6 +555,8 @@ void AVCPlayerController::OpenCampsiteUI(AActor* RestPoint)
 	{
 		ToggleCraftingUI();
 	}
+	// One screen at a time: an open container gives way, and the server closes it.
+	CloseContainerUI(true);
 	if (!CampsiteWidget)
 	{
 		TSubclassOf<UUserWidget> ClassToUse = CampsiteWidgetClass ? CampsiteWidgetClass : TSubclassOf<UUserWidget>(UVCCampsiteWidget::StaticClass());
@@ -583,7 +587,7 @@ void AVCPlayerController::CloseCampsiteUI()
 	{
 		CampsiteWidget->RemoveFromParent();
 	}
-	if (!bInventoryOpen && !bCraftingOpen)
+	if (!bInventoryOpen && !bCraftingOpen && !bContainerOpen)
 	{
 		SetGameInputMode();
 	}
