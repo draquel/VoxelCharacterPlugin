@@ -387,7 +387,7 @@ void AVCCharacterBase::UndoSeat(const FTransform* StandAt)
 		Move->SetSeated(false);
 		// A character that left its seat by dying or going down has no movement to go back to (on a client the death
 		// may arrive before the cleared seat).
-		if (IsIncapacitated() || bIsCorpse)
+		if (IsDeadOrDowned() || bIsCorpse)
 		{
 			Move->DisableMovement();
 		}
@@ -535,7 +535,30 @@ UActorComponent* AVCCharacterBase::GetInteractionComponent_Implementation() cons
 
 bool AVCCharacterBase::IsInteractionRefused_Implementation() const
 {
-	return !MayDoSeated(EVCSeatAction::Interact);
+	// Knocked down: no interaction starts (the one held ends with the fall, HandleKnockDownChanged).
+	return !MayDoSeated(EVCSeatAction::Interact) || (CombatComponent && CombatComponent->IsKnockedDown());
+}
+
+void AVCCharacterBase::HandleKnockDownChanged(bool bDown, EVCHitDirection Side)
+{
+	if (!bDown)
+	{
+		return;
+	}
+	// What a seat ends ends with a fall too (the owner's aim, draw, guard, charge, edit mode; the server's draw, aim and
+	// reload; sprint and crouch on both).
+	EndActionsForSeat();
+	if (HasAuthority())
+	{
+		// The arrow on the string drops with the bow's draw.
+		SetArrowNocked(false);
+	}
+#if WITH_INTERACTION_PLUGIN
+	if (InteractionComponent)
+	{
+		InteractionComponent->CancelChanneledInteraction();
+	}
+#endif
 }
 
 void AVCCharacterBase::EndActionsForSeat()

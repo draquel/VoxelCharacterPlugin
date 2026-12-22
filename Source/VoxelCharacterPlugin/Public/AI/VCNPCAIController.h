@@ -39,6 +39,8 @@ struct VOXELCHARACTERPLUGIN_API FVCNPCAIDecisionInput
 
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bAIEnabled = true;
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bPawnDead = false;
+	/** The pawn lies knocked down (vehicle P5c): it cannot act, and keeps the state and the target it had. */
+	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bPawnKnockedDown = false;
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bHasRoute = false;
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bHasTarget = false;
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bTargetVisible = false;

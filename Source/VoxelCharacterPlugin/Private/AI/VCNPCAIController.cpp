@@ -237,6 +237,11 @@ EVCNPCAIState AVCNPCAIController::DecideState(const FVCNPCAIDecisionInput& In, E
 	{
 		return EVCNPCAIState::Idle;
 	}
+	// Knocked down: it decides nothing new and keeps the state (and so the target) it had; it acts again once up.
+	if (In.bPawnKnockedDown)
+	{
+		return Current;
+	}
 
 	// A target we can see, or saw recently, keeps us engaged.
 	const bool bEngaged = In.bHasTarget && (In.bTargetVisible || In.SecondsSinceSeen <= InLoseSightSeconds);
@@ -396,6 +401,12 @@ void AVCNPCAIController::Tick(float DeltaSeconds)
 		PollPendingPath();
 	}
 
+	// Knocked down: no move and no attack until it is up (its state and its path wait for it).
+	if (const UVCCombatComponent* PawnCombat = MyPawn->FindComponentByClass<UVCCombatComponent>(); PawnCombat && PawnCombat->IsKnockedDown())
+	{
+		return;
+	}
+
 	switch (State)
 	{
 	case EVCNPCAIState::Patrol:
@@ -519,6 +530,8 @@ void AVCNPCAIController::Think()
 	In.bAIEnabled = IsAIEnabled();
 	const AVCNPCCharacterBase* NPC = Cast<AVCNPCCharacterBase>(MyPawn);
 	In.bPawnDead = NPC ? NPC->IsDead() : UCGFCombatStatics::IsActorDead(MyPawn);
+	const UVCCombatComponent* PawnCombat = MyPawn->FindComponentByClass<UVCCombatComponent>();
+	In.bPawnKnockedDown = PawnCombat && PawnCombat->IsKnockedDown();
 	In.bHasRoute = PatrolRoute.Num() > 0;
 	In.bHasTarget = T != nullptr;
 	In.bTargetVisible = bVisible;

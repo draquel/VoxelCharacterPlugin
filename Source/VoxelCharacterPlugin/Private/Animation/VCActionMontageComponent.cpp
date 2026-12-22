@@ -565,16 +565,20 @@ UAnimMontage* UVCActionMontageComponent::GetPlayingMoveMontage(float& OutPositio
 void UVCActionMontageComponent::BeginPlay()
 {
 	Super::BeginPlay();
-	// The server decides what the combat events look like and tells every machine; clients only play.
-	if (GetOwner() && GetOwner()->HasAuthority())
+	UVCCombatComponent* Combat = GetOwner() ? GetOwner()->FindComponentByClass<UVCCombatComponent>() : nullptr;
+	if (!Combat)
 	{
-		if (UVCCombatComponent* Combat = GetOwner()->FindComponentByClass<UVCCombatComponent>())
-		{
-			Combat->OnDamaged.AddUniqueDynamic(this, &UVCActionMontageComponent::HandleDamaged);
-			Combat->OnDied.AddUniqueDynamic(this, &UVCActionMontageComponent::HandleDied);
-			Combat->OnRevived.AddUniqueDynamic(this, &UVCActionMontageComponent::HandleRevived);
-		}
+		return;
 	}
+	// The server decides what the combat events look like and tells every machine; clients only play.
+	if (GetOwner()->HasAuthority())
+	{
+		Combat->OnDamaged.AddUniqueDynamic(this, &UVCActionMontageComponent::HandleDamaged);
+		Combat->OnDied.AddUniqueDynamic(this, &UVCActionMontageComponent::HandleDied);
+		Combat->OnRevived.AddUniqueDynamic(this, &UVCActionMontageComponent::HandleRevived);
+	}
+	// The knock-down is state, which every machine has: each reacts to it (a late one shows the lying pose).
+	Combat->OnKnockDownChanged.AddUniqueDynamic(this, &UVCActionMontageComponent::HandleKnockDownChanged);
 }
 
 void UVCActionMontageComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -584,6 +588,7 @@ void UVCActionMontageComponent::EndPlay(const EEndPlayReason::Type EndPlayReason
 		Combat->OnDamaged.RemoveDynamic(this, &UVCActionMontageComponent::HandleDamaged);
 		Combat->OnDied.RemoveDynamic(this, &UVCActionMontageComponent::HandleDied);
 		Combat->OnRevived.RemoveDynamic(this, &UVCActionMontageComponent::HandleRevived);
+		Combat->OnKnockDownChanged.RemoveDynamic(this, &UVCActionMontageComponent::HandleKnockDownChanged);
 	}
 	Super::EndPlay(EndPlayReason);
 }
@@ -806,9 +811,10 @@ void UVCActionMontageComponent::HandleDamaged(const FCGFDamageContext& Context)
 {
 	// A hit interrupts a charge (D167): the flinch stops its montage on every machine, and the server's clock ends with it.
 	EndCharge();
-	// A killing or knocking-out hit already played its death (OnDied comes first); the dead do not flinch.
+	// A killing or knocking-out hit already played its death (OnDied comes first); the dead do not flinch, and a body
+	// knocked down lies on (a flinch would stand it up).
 	const UVCCombatComponent* Combat = GetOwner() ? GetOwner()->FindComponentByClass<UVCCombatComponent>() : nullptr;
-	if (!Combat || ICGFDamageableInterface::Execute_IsDead(Combat) || Combat->IsDowned())
+	if (!Combat || ICGFDamageableInterface::Execute_IsDead(Combat) || Combat->IsDowned() || Combat->IsKnockedDown())
 	{
 		return;
 	}
@@ -841,6 +847,32 @@ void UVCActionMontageComponent::HandleRevived()
 	PlayActionForEveryone(EVCAnimAction::Revive);
 }
 
+void UVCActionMontageComponent::HandleKnockDownChanged(bool bDown, EVCHitDirection Side)
+{
+	if (!bDown)
+	{
+		// Up again (the get-up played, or a death, a revive or an end at once): the hold goes. Nothing playing, nothing done.
+		StopKnockDown();
+		return;
+	}
+	// Whatever the actions were doing ends: a charge, an attack's montage, a buffered attack or guard, a move's window.
+	EndCharge();
+	StopAttackForGuard();
+	bAttackBuffered = false;
+	bGuardBuffered = false;
+	ComboIndex = -1;
+	MoveStartTime = -1.0;
+	if (GetOwner() && GetOwner()->HasAuthority())
+	{
+		// The server sends the fall as it starts (every machine that sees it plays it from its start).
+		PlayActionForEveryone(EVCAnimAction::KnockDown, static_cast<int32>(Side));
+		return;
+	}
+	// A client: the fall's send came first (it already plays, and is left as it is) or never came (relevancy, a join):
+	// then the lying pose, from the fall's end.
+	ShowKnockDown(Side, /*bFromItsEnd=*/true);
+}
+
 bool UVCActionMontageComponent::CanKnockDown() const
 {
 	const UVCActionAnimSet* Set = GetCurrentActionAnimSet();
@@ -859,8 +891,9 @@ void UVCActionMontageComponent::ShowKnockDown(EVCHitDirection Side, bool bFromIt
 		return;
 	}
 	KnockDownMontage = Montage;
-	// Falling or lying already (the state told twice, as a replicated value and its first sight): left as it is.
-	if (AnimInstance->Montage_IsPlaying(Montage))
+	// Falling or lying already (the state told twice, as a replicated value and its first sight): left as it is. Active,
+	// not playing: a montage with no auto blend-out that played out is no longer playing but holds its last pose.
+	if (AnimInstance->Montage_IsActive(Montage))
 	{
 		return;
 	}
@@ -892,7 +925,8 @@ void UVCActionMontageComponent::StopKnockDown()
 {
 	UAnimMontage* Montage = KnockDownMontage.Get();
 	UAnimInstance* AnimInstance = Montage ? GetBodyAnimInstance() : nullptr;
-	if (AnimInstance && AnimInstance->Montage_IsPlaying(Montage))
+	// Active, not playing: the fall that played out holds its pose (no auto blend-out) and must be let go too.
+	if (AnimInstance && AnimInstance->Montage_IsActive(Montage))
 	{
 		AnimInstance->Montage_Stop(Montage->GetDefaultBlendOutTime(), Montage);
 	}
@@ -903,6 +937,16 @@ void UVCActionMontageComponent::Multicast_PlayAction_Implementation(EVCAnimActio
 {
 	// A dedicated server draws nothing, but plays a montage with root motion so its movement takes the lunge as the
 	// owner's does (D106); the owner already played what it started at input.
+	// The knock-down's fall holds its pose and is let go by the state's end (ShowKnockDown, StopKnockDown); a dedicated
+	// server draws no fall.
+	if (Action == EVCAnimAction::KnockDown)
+	{
+		if (GetNetMode() != NM_DedicatedServer)
+		{
+			ShowKnockDown(static_cast<EVCHitDirection>(FMath::Min<uint8>(Variant, 3)), /*bFromItsEnd=*/false);
+		}
+		return;
+	}
 	if (GetNetMode() == NM_DedicatedServer)
 	{
 		const UAnimMontage* Montage = GetMontage(Action, Variant);

@@ -110,6 +110,7 @@ UVCRangedAttackAbility::UVCRangedAttackAbility()
 
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Dead);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Downed);
+	ActivationBlockedTags.AddTag(CGFGameplayTags::State_KnockedDown);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Seated); // nobody fights from a seat (D295)
 }
 
@@ -368,7 +369,8 @@ bool UVCRangedAttackAbility::Shoot(AActor* Avatar, float DrawSeconds)
 {
 #if WITH_EQUIPMENT_PLUGIN && WITH_INVENTORY_PLUGIN
 	const UAbilitySystemComponent* ASC = GetAbilitySystemComponentFromActorInfo();
-	if (ASC && (ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Dead) || ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Downed)))
+	if (ASC && (ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Dead) || ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Downed)
+		|| ASC->HasMatchingGameplayTag(CGFGameplayTags::State_KnockedDown)))
 	{
 		return false; // went down holding the draw
 	}

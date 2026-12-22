@@ -425,6 +425,7 @@ void AVCCharacterBase::BeginPlay()
 		CombatComponent->OnDied.AddDynamic(this, &AVCCharacterBase::HandleDied);
 		CombatComponent->OnDowned.AddDynamic(this, &AVCCharacterBase::HandleDowned);
 		CombatComponent->OnDamaged.AddDynamic(this, &AVCCharacterBase::HandleDamagedForReload);
+		CombatComponent->OnKnockDownChanged.AddUniqueDynamic(this, &AVCCharacterBase::HandleKnockDownChanged);
 	}
 
 	// --- Underwater Post-Process (the local player's view only; again on each controller change, G133) ---
@@ -515,7 +516,7 @@ void AVCCharacterBase::UpdateWeatherEffects()
 	using namespace VCGameplayTags;
 	// The states are read back from the ability system, not kept here: a player's lives on the player state and
 	// outlives this avatar, so a respawn finds the old tags and clears them if the new body is dry and warm.
-	const bool bAlive = !bIsCorpse && !IsIncapacitated();
+	const bool bAlive = !bIsCorpse && !IsDeadOrDowned();
 	const bool bWasWet = ASC->HasMatchingGameplayTag(State_Weather_Wet);
 	const bool bWasCold = ASC->HasMatchingGameplayTag(State_Weather_Cold);
 	const bool bWet = bAlive && HysteresisOn(bWasWet, Movement->GetWeatherWetLevel(), WetOnLevel, WetOffLevel, true);
@@ -954,7 +955,17 @@ void AVCCharacterBase::GrantDefaultAbilities(UAbilitySystemComponent* ASC)
 
 bool AVCCharacterBase::IsIncapacitated() const
 {
+	return IsDeadOrDowned() || (CombatComponent && CombatComponent->IsKnockedDown());
+}
+
+bool AVCCharacterBase::IsDeadOrDowned() const
+{
 	return CombatComponent && (ICGFDamageableInterface::Execute_IsDead(CombatComponent) || CombatComponent->IsDowned());
+}
+
+bool AVCCharacterBase::IsMoveInputIgnored() const
+{
+	return Super::IsMoveInputIgnored() || (CombatComponent && CombatComponent->IsKnockedDown());
 }
 
 AActor* AVCCharacterBase::FindMeleeTargetUnderCrosshair()
@@ -3020,7 +3031,7 @@ void AVCCharacterBase::Input_Look(const FInputActionValue& Value)
 
 void AVCCharacterBase::Input_Jump(const FInputActionValue& Value)
 {
-	if (!MayDoSeated(EVCSeatAction::Move))
+	if (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Move))
 	{
 		return;
 	}

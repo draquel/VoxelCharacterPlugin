@@ -218,6 +218,11 @@ bool AVCNPCCharacterBase::IsDead() const
 	return CombatComponent && ICGFDamageableInterface::Execute_IsDead(CombatComponent);
 }
 
+bool AVCNPCCharacterBase::IsMoveInputIgnored() const
+{
+	return Super::IsMoveInputIgnored() || (CombatComponent && CombatComponent->IsKnockedDown());
+}
+
 void AVCNPCCharacterBase::BeginPlay()
 {
 	if (Faction.IsValid() && CombatComponent)

@@ -620,6 +620,16 @@ protected:
 	UFUNCTION()
 	void HandleRevived();
 
+	/**
+	 * Every machine: the owner's knock-down began or ended (UVCCombatComponent::OnKnockDownChanged). Down: what the
+	 * actions were doing ends (a charge, an attack, the buffers) and the fall shows: the server sends it to everyone, a
+	 * client that finds none playing (it learned of the state late) shows the lying pose. Up: the fall's hold is let go.
+	 * @param bDown True when it went down, false when it is up again
+	 * @param Side  The side the push came from
+	 */
+	UFUNCTION()
+	void HandleKnockDownChanged(bool bDown, EVCHitDirection Side);
+
 private:
 	/** The owner's body's anim instance, or null. */
 	UAnimInstance* GetBodyAnimInstance() const;

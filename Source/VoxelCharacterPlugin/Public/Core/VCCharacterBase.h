@@ -274,9 +274,20 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|Combat")
 	AActor* FindMeleeTargetUnderCrosshair();
 
-	/** True once this avatar has died (or been downed). Input and movement are off. */
+	/**
+	 * True while this avatar cannot act: dead, downed (input and movement off) or knocked down (vehicle P5c: move input
+	 * ignored, movement on, look free).
+	 * @return Whether the avatar is dead, downed or knocked down
+	 */
 	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Combat")
 	bool IsIncapacitated() const;
+
+	/**
+	 * Move input is ignored by the controller's rule and while knocked down (vehicle P5c), so the key and an AI's
+	 * AddMovementInput move nothing; look input is not touched.
+	 * @return Whether move input is ignored now
+	 */
+	virtual bool IsMoveInputIgnored() const override;
 
 	/**
 	 * Server: turn this dead, unpossessed body into the player's corpse (QA R19). The ragdoll stays where it fell;
@@ -1470,6 +1481,19 @@ protected:
 	/** Combat component reports knock-out: stop input/movement, wait for a revive. */
 	UFUNCTION()
 	void HandleDowned(const FCGFDamageContext& Context);
+
+	/**
+	 * Combat component reports a knock-down began or ended (every machine). Down: what the character was doing ends (an
+	 * aim, a draw, a nocked arrow, a reload, the guard, sprint, crouch, edit mode, a hold at an interaction). Up: nothing
+	 * to give back: move input returns by IsMoveInputIgnored.
+	 * @param bDown True when it went down
+	 * @param Side  The side the push came from (unused here)
+	 */
+	UFUNCTION()
+	void HandleKnockDownChanged(bool bDown, EVCHitDirection Side);
+
+	/** @return Whether this avatar is dead or downed (IsIncapacitated without the knock-down): the states that stop movement */
+	bool IsDeadOrDowned() const;
 
 	/** Shared part of death and knock-out: movement off, capsule passable, input ignored. */
 	void Incapacitate();

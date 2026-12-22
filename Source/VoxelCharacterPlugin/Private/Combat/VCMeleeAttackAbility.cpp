@@ -39,6 +39,7 @@ UVCMeleeAttackAbility::UVCMeleeAttackAbility()
 
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Dead);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Downed);
+	ActivationBlockedTags.AddTag(CGFGameplayTags::State_KnockedDown);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Seated); // nobody fights from a seat (D295)
 }
 
@@ -254,7 +255,8 @@ void UVCMeleeAttackAbility::OnHitTime()
 	AActor* Avatar = GetAvatarActorFromActorInfo();
 	const UAbilitySystemComponent* ASC = GetAbilitySystemComponentFromActorInfo();
 	// Killed or knocked out during the wind-up: the swing never lands.
-	const bool bDown = ASC && (ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Dead) || ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Downed));
+	const bool bDown = ASC && (ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Dead) || ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Downed)
+		|| ASC->HasMatchingGameplayTag(CGFGameplayTags::State_KnockedDown));
 	if (Avatar && !bDown)
 	{
 		ApplySwing(Avatar, PendingAttack);
@@ -289,7 +291,8 @@ void UVCMeleeAttackAbility::OnPlungeLanded(bool bOnGround)
 	StopWaitingForLanding();
 	AActor* Avatar = GetAvatarActorFromActorInfo();
 	const UAbilitySystemComponent* ASC = GetAbilitySystemComponentFromActorInfo();
-	const bool bDown = ASC && (ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Dead) || ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Downed));
+	const bool bDown = ASC && (ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Dead) || ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Downed)
+		|| ASC->HasMatchingGameplayTag(CGFGameplayTags::State_KnockedDown));
 	// Into the water the plunge ends without a slam.
 	if (Avatar && bOnGround && !bDown)
 	{

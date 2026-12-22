@@ -6,16 +6,45 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Tests/VCStrikeTestActors.h"
+#include "Abilities/GameplayAbility.h"
+#include "AI/VCNPCAIController.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Animation/VCActionAnimSet.h"
+#include "Animation/VCActionMontageComponent.h"
+#include "Combat/VCBlockAbility.h"
 #include "Combat/VCCombatComponent.h"
 #include "Combat/VCCombatStatics.h"
+#include "Combat/VCDodgeAbility.h"
+#include "Combat/VCMeleeAttackAbility.h"
+#include "Combat/VCRangedAttackAbility.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Core/VCGameplayTags.h"
 #include "Core/VCNPCCharacterBase.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
+#include "Movement/VCMovementComponent.h"
 #include "Utilities/CGFCombatStatics.h"
 #include "Tags/CGFGameplayTags.h"
 #include "AbilitySystemComponent.h"
+#include "AbilitySystemGlobals.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Interfaces/CGFSeatOccupantInterface.h"
+#include "Misc/OutputDevice.h"
+#include "Misc/ScopeLock.h"
+#include "Net/UnrealNetwork.h"
+#include "VCSeatTestSupport.h"
 #include <limits>
+
+#if WITH_INTERACTION_PLUGIN
+#include "Components/InteractableComponent.h"
+#include "Components/InteractionComponent.h"
+#include "Types/CGFInteractionTypes.h"
+#endif
 
 #if WITH_EQUIPMENT_PLUGIN && WITH_INVENTORY_PLUGIN
 #include "Components/EquipmentManagerComponent.h"
@@ -117,6 +146,189 @@ namespace VCStrikeTestHelpers
 
 	/** The push the strike tests use, cm/s. */
 	const FVector StrikePush(600.0, 600.0, 300.0);
+}
+
+/** Test access to the knock-down as a client receives it (vehicle P5c). */
+struct FVCStrikeTestAccess
+{
+	/** The knock-down arrives on a client that had Previous: the value is set and its notification runs. */
+	static void Receive(UVCCombatComponent& Combat, bool bDown, EVCHitDirection Side, const FVCKnockDown& Previous = FVCKnockDown())
+	{
+		FVCKnockDown Arrived;
+		Arrived.bDown = bDown;
+		Arrived.Side = Side;
+		Combat.KnockDown = Arrived;
+		Combat.OnRep_KnockDown(Previous);
+	}
+};
+
+// ---------------------------------------------------------------------------
+// The knock-down (vehicle P5c): what the down state's tests share.
+// ---------------------------------------------------------------------------
+namespace VCStrikeDownHelpers
+{
+	using namespace VCStrikeTestHelpers;
+
+	constexpr float Dt = 1.f / 60.f;
+
+	/** The get-up's length in the tests' set, seconds. */
+	constexpr float GetUpLength = 1.25f;
+
+	/** A transient montage of a length; with bBody on the skeletal cube's skeleton, holding its last pose (the recipe's falls). */
+	UAnimMontage* MakeDownMontage(float Length, bool bBody)
+	{
+		UAnimMontage* Montage = NewObject<UAnimMontage>(GetTransientPackage());
+		Montage->SetCompositeLength(Length);
+		// One section over the whole, as every authored montage has: with none, a montage stops on its first advance.
+		Montage->AddAnimCompositeSection(TEXT("Default"), 0.f);
+		if (bBody)
+		{
+			USkeletalMesh* Cube = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+			Montage->SetSkeleton(Cube ? Cube->GetSkeleton() : nullptr);
+			Montage->bEnableAutoBlendOut = false;
+		}
+		return Montage;
+	}
+
+	/** An Unarmed set with a fall for each side, a front get-up and one attack. */
+	UVCActionAnimSet* MakeDownSet(bool bBody = false)
+	{
+		UVCActionAnimSet* Set = NewObject<UVCActionAnimSet>(GetTransientPackage());
+		Set->ActionSet = VCGameplayTags::Equipment_AnimSet_Unarmed;
+		Set->KnockDown.Front = MakeDownMontage(2.f, bBody);
+		Set->KnockDown.Back = MakeDownMontage(2.f, bBody);
+		Set->KnockDown.Left = MakeDownMontage(2.f, bBody);
+		Set->KnockDown.Right = MakeDownMontage(2.f, bBody);
+		UAnimMontage* GetUp = MakeDownMontage(GetUpLength, bBody);
+		GetUp->bEnableAutoBlendOut = true;
+		Set->GetUp.Front = GetUp;
+		Set->AttackCombo = { MakeDownMontage(1.5f, bBody) };
+		return Set;
+	}
+
+	/** An Unarmed set with neither a fall nor a get-up, as an animal's. */
+	UVCActionAnimSet* MakeBareSet()
+	{
+		UVCActionAnimSet* Set = NewObject<UVCActionAnimSet>(GetTransientPackage());
+		Set->ActionSet = VCGameplayTags::Equipment_AnimSet_Unarmed;
+		return Set;
+	}
+
+	/** Gives a character a body that plays montages headless: the engine's skeletal cube and a plain anim instance. */
+	UAnimInstance* GiveBody(ACharacter* Character)
+	{
+		USkeletalMesh* Cube = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+		USkeletalMeshComponent* Mesh = Character ? Character->GetMesh() : nullptr;
+		if (!Cube || !Mesh)
+		{
+			return nullptr;
+		}
+		Mesh->SetSkeletalMeshAsset(Cube);
+		Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		Mesh->SetAnimInstanceClass(UAnimInstance::StaticClass());
+		return Mesh->GetAnimInstance();
+	}
+
+	/** An NPC of the monsters that can go down (the down set unless another is given), 100 health, no attack power. */
+	AVCNPCCharacterBase* SpawnDowner(UWorld* World, const FVector& Location, UVCActionAnimSet* Set = nullptr)
+	{
+		AVCNPCCharacterBase* NPC = SpawnCombatant(World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, Location);
+		if (NPC)
+		{
+			NPC->ActionMontages->ActionAnimSets.Add(Set ? Set : MakeDownSet());
+		}
+		return NPC;
+	}
+
+	/** The one who strikes: of the players' faction, far from everything. */
+	AVCNPCCharacterBase* SpawnAttacker(UWorld* World)
+	{
+		return SpawnCombatant(World, CGFGameplayTags::Faction_Player, 100.f, 0.f, 0.f, FVector(-50000.0, 0.0, 0.0));
+	}
+
+	/** A strike that asks to knock down for the given seconds. */
+	FCGFStrike DownStrike(AActor* Instigator, float BaseDamage, const FVector& Push, float Seconds = 2.5f)
+	{
+		FCGFStrike Strike = MakeStrike(Instigator, BaseDamage, Push);
+		Strike.bKnockDown = true;
+		Strike.DownSeconds = Seconds;
+		return Strike;
+	}
+
+	/** A slab 200 m square whose top is at Z 0, around the origin. */
+	AStaticMeshActor* SpawnFloor(UWorld* World)
+	{
+		UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+		AStaticMeshActor* Floor = Cube ? World->SpawnActor<AStaticMeshActor>(FVector(0.0, 0.0, -50.0), FRotator::ZeroRotator) : nullptr;
+		if (!Floor)
+		{
+			return nullptr;
+		}
+		UStaticMeshComponent* Mesh = Floor->GetStaticMeshComponent();
+		Mesh->SetMobility(EComponentMobility::Movable); // a static mesh can only be set at runtime on a movable component
+		Mesh->SetStaticMesh(Cube);
+		Floor->SetActorScale3D(FVector(200.0, 200.0, 1.0));
+		Mesh->SetCollisionProfileName(TEXT("BlockAll"));
+		return Floor;
+	}
+
+	/** World frames as their own engine frames (the timer manager ticks once a frame). */
+	void Step(UWorld* World, int32 Frames, float DeltaSeconds = Dt)
+	{
+		for (int32 Frame = 0; Frame < Frames; ++Frame)
+		{
+			++GFrameCounter;
+			World->Tick(LEVELTICK_All, DeltaSeconds);
+		}
+	}
+
+	/** Whether an actor's ability system carries State.KnockedDown. */
+	bool HasDownTag(const AActor* Actor)
+	{
+		const UAbilitySystemComponent* ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Actor, false);
+		return ASC && ASC->HasMatchingGameplayTag(CGFGameplayTags::State_KnockedDown);
+	}
+
+	/** The name of a side, for messages and comparisons. */
+	FString SideName(EVCHitDirection Side)
+	{
+		return StaticEnum<EVCHitDirection>()->GetNameStringByValue(static_cast<int64>(Side));
+	}
+
+	int32 ModeOf(const ACharacter* Character)
+	{
+		return static_cast<int32>(Character->GetCharacterMovement()->MovementMode.GetValue());
+	}
+
+	/** Every line logged at Warning or worse while it lives, from any category. */
+	struct FWarningCapture : public FOutputDevice
+	{
+		FCriticalSection Lock;
+		TArray<FString> Lines;
+
+		FWarningCapture() { GLog->AddOutputDevice(this); }
+		virtual ~FWarningCapture() override { GLog->RemoveOutputDevice(this); }
+
+		virtual void Serialize(const TCHAR* Text, ELogVerbosity::Type Verbosity, const FName& Category) override
+		{
+			const ELogVerbosity::Type Level = static_cast<ELogVerbosity::Type>(Verbosity & ELogVerbosity::VerbosityMask);
+			if (Level != ELogVerbosity::NoLogging && Level <= ELogVerbosity::Warning)
+			{
+				FScopeLock Guard(&Lock);
+				Lines.Add(FString::Printf(TEXT("%s: %s"), *Category.ToString(), Text));
+			}
+		}
+		virtual bool CanBeUsedOnAnyThread() const override { return true; }
+		virtual bool CanBeUsedOnMultipleThreads() const override { return true; }
+
+		/** @return The lines so far, joined, after the log's buffer is flushed */
+		FString Joined()
+		{
+			GLog->Flush();
+			FScopeLock Guard(&Lock);
+			return FString::Join(Lines, TEXT(" | "));
+		}
+	};
 }
 
 #define VC_STRIKE_FLAGS (EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -258,7 +470,7 @@ bool FVCStrike_HurtAndPush::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Damage applied"), ResultName(Result.Damage), ResultName(ECGFDamageResult::Applied));
 	TestEqual(TEXT("100 - (51 - 3)"), Target->CombatComponent->GetHealth(), 52.f);
 	TestTrue(TEXT("Pushed"), Result.bPushed);
-	TestFalse(TEXT("Not knocked down (Task 7)"), Result.bKnockedDown);
+	TestFalse(TEXT("Not knocked down: the strike asked for none"), Result.bKnockedDown);
 	TestFalse(TEXT("Alive"), Target->IsDead());
 
 	TestTrue(TEXT("The launch is the push, both parts overridden"), Target->GetCharacterMovement()->PendingLaunchVelocity.Equals(StrikePush, 1.0e-3));
@@ -271,7 +483,7 @@ bool FVCStrike_HurtAndPush::RunTest(const FString& Parameters)
 	const FVector Velocity = Move->Velocity;
 	TestEqual(TEXT("After the tick: X is the push's, less a tick of air braking"), Velocity.X, StrikePush.X * Braked, 1.0);
 	TestEqual(TEXT("After the tick: Y is the push's, less a tick of air braking"), Velocity.Y, StrikePush.Y * Braked, 1.0);
-	TestEqual(TEXT("After the tick: Z is the push's, less a tick of gravity"), Velocity.Z, StrikePush.Z, 40.0);
+	TestEqual(TEXT("After the tick: Z is the push's, less a tick of gravity"), Velocity.Z, StrikePush.Z + Move->GetGravityZ() / 60.0, 2.0);
 	TestEqual(TEXT("Falling after the launch"), static_cast<int32>(Move->MovementMode.GetValue()), static_cast<int32>(MOVE_Falling));
 	TestTrue(TEXT("A living target keeps no death push"), Target->CombatComponent->GetDeathPush().IsZero());
 	return true;
@@ -382,7 +594,8 @@ bool FVCStrike_Edges::RunTest(const FString& Parameters)
 	AVCNPCCharacterBase* NotANumber = SpawnCombatant(H.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(0, 0, 0));
 	AVCNPCCharacterBase* Enormous = SpawnCombatant(H.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(1000, 0, 0));
 	AVCNPCCharacterBase* Still = SpawnCombatant(H.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(2000, 0, 0));
-	if (!Attacker || !NotANumber || !Enormous || !Still) { AddError(TEXT("Spawn failed")); return false; }
+	AVCNPCCharacterBase* Inactive = SpawnCombatant(H.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(3000, 0, 0));
+	if (!Attacker || !NotANumber || !Enormous || !Still || !Inactive) { AddError(TEXT("Spawn failed")); return false; }
 
 	// A push with a component that is not a number is no push; the hurt still lands.
 	FVector NaNPush = StrikePush;
@@ -410,6 +623,13 @@ bool FVCStrike_Edges::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Movement none: the hurt applies"), ResultName(StillResult.Damage), ResultName(ECGFDamageResult::Applied));
 	TestFalse(TEXT("Movement none: not pushed"), StillResult.bPushed);
 	TestNotMoved(*this, TEXT("Movement none"), Still);
+
+	// A movement component that is not active drops the launch: the result says so (no push it did not take).
+	Inactive->GetCharacterMovement()->Deactivate();
+	const FCGFStrikeResult InactiveResult = UCGFCombatStatics::StrikeActor(Inactive, MakeStrike(Attacker, 10.f, StrikePush));
+	TestEqual(TEXT("Movement inactive: the hurt applies"), ResultName(InactiveResult.Damage), ResultName(ECGFDamageResult::Applied));
+	TestFalse(TEXT("Movement inactive: not pushed"), InactiveResult.bPushed);
+	TestNotMoved(*this, TEXT("Movement inactive"), Inactive);
 	return true;
 }
 
@@ -487,6 +707,16 @@ bool FVCStrike_GuardKeepsPush::RunTest(const FString& Parameters)
 			TestEqual(TEXT("Guarded: applied"), ResultName(Guarded.Damage), ResultName(ECGFDamageResult::Applied));
 			TestTrue(*FString::Printf(TEXT("Guarded: the push is whole (%s)"), *Move->PendingLaunchVelocity.ToCompactString()),
 				Guarded.bPushed && Move->PendingLaunchVelocity.Equals(StrikePush, 1.0));
+
+			// A strike that knocks down, into the raised guard: less hurt, pushed whole, and down all the same (vehicle P5c).
+			Guard->ActionMontages->ActionAnimSets.Add(VCStrikeDownHelpers::MakeDownSet());
+			FCGFStrike Down = MakeStrike(Attacker, 50.f, StrikePush);
+			Down.bKnockDown = true;
+			Down.DownSeconds = 2.5f;
+			Move->PendingLaunchVelocity = FVector::ZeroVector;
+			const FCGFStrikeResult GuardedDown = UCGFCombatStatics::StrikeActor(Guard, Down);
+			TestTrue(TEXT("Guarded knock-down: pushed whole"), GuardedDown.bPushed && Move->PendingLaunchVelocity.Equals(StrikePush, 1.0));
+			TestTrue(TEXT("Guarded knock-down: down"), GuardedDown.bKnockedDown && Combat->IsKnockedDown());
 		}
 	}
 
@@ -504,5 +734,641 @@ bool FVCStrike_GuardKeepsPush::RunTest(const FString& Parameters)
 	return bOk;
 }
 #endif // WITH_EQUIPMENT_PLUGIN && WITH_INVENTORY_PLUGIN
+
+// ---------------------------------------------------------------------------
+// Down, and up again (vehicle P5c, the design's section 6.5).
+// ---------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_Down, "VoxelCharacter.Strike.Down", VC_STRIKE_FLAGS)
+bool FVCStrike_Down::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeDownWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AVCNPCCharacterBase* Behind = SpawnDowner(W.World, FVector(0.0, 0.0, 1000.0));
+	AVCNPCCharacterBase* FromLeft = SpawnDowner(W.World, FVector(1000.0, 0.0, 1000.0));
+	if (!Attacker || !Behind || !FromLeft) { AddError(TEXT("Spawn failed")); return false; }
+
+	int32 Events = 0;
+	Behind->GetAbilitySystemComponent()->GenericGameplayEventCallbacks.FindOrAdd(CGFGameplayTags::Event_Combat_KnockedDown)
+		.AddLambda([&Events](const FGameplayEventData*) { ++Events; });
+
+	// Both face +X. A push along the facing came from behind.
+	const FCGFStrikeResult Result = UCGFCombatStatics::StrikeActor(Behind, DownStrike(Attacker, 40.f, FVector(800.0, 0.0, 300.0)));
+	TestEqual(TEXT("Hurt: applied"), ResultName(Result.Damage), ResultName(ECGFDamageResult::Applied));
+	TestEqual(TEXT("Hurt: 100 - 40"), Behind->CombatComponent->GetHealth(), 60.f);
+	TestTrue(TEXT("Pushed"), Result.bPushed);
+	TestTrue(TEXT("The result says knocked down"), Result.bKnockedDown);
+	TestTrue(TEXT("IsKnockedDown"), Behind->CombatComponent->IsKnockedDown());
+	TestTrue(TEXT("State.KnockedDown on the ability system"), HasDownTag(Behind));
+	TestEqual(TEXT("Event.Combat.KnockedDown sent once"), Events, 1);
+	TestEqual(TEXT("A push from behind: the side is Back"), SideName(Behind->CombatComponent->GetKnockDownSide()), SideName(EVCHitDirection::Back));
+	TestTrue(TEXT("The fall was sent"), Behind->ActionMontages->GetLastAction() == EVCAnimAction::KnockDown);
+
+	// A push toward +Y came from the left (-Y of a facing along +X).
+	const FCGFStrikeResult LeftResult = UCGFCombatStatics::StrikeActor(FromLeft, DownStrike(Attacker, 40.f, FVector(0.0, 800.0, 300.0)));
+	TestTrue(TEXT("From the left: down"), LeftResult.bKnockedDown && FromLeft->CombatComponent->IsKnockedDown());
+	TestEqual(TEXT("From the left: the side is Left"), SideName(FromLeft->CombatComponent->GetKnockDownSide()), SideName(EVCHitDirection::Left));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_DownWithoutHurt, "VoxelCharacter.Strike.DownWithoutHurt", VC_STRIKE_FLAGS)
+bool FVCStrike_DownWithoutHurt::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeDownNoHurtWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AVCNPCCharacterBase* Friend = SpawnCombatant(W.World, CGFGameplayTags::Faction_Player, 100.f, 0.f, 0.f, FVector(0.0, 0.0, 1000.0));
+	AVCNPCCharacterBase* Unhurt = SpawnDowner(W.World, FVector(1000.0, 0.0, 1000.0));
+	AVCNPCCharacterBase* Guarding = SpawnDowner(W.World, FVector(2000.0, 0.0, 1000.0));
+	if (!Attacker || !Friend || !Unhurt || !Guarding) { AddError(TEXT("Spawn failed")); return false; }
+	Friend->ActionMontages->ActionAnimSets.Add(MakeDownSet());
+	Guarding->GetAbilitySystemComponent()->AddLooseGameplayTag(CGFGameplayTags::State_Blocking);
+
+	struct FCase
+	{
+		const TCHAR* Name;
+		AVCNPCCharacterBase* Target;
+		float Damage;
+		ECGFDamageResult Expected;
+	};
+	const FCase Cases[] = {
+		{ TEXT("A friend, factions not ignored"), Friend, 40.f, ECGFDamageResult::Rejected_Friendly },
+		{ TEXT("No damage in it"), Unhurt, 0.f, ECGFDamageResult::Applied },
+		{ TEXT("Into a raised guard"), Guarding, 40.f, ECGFDamageResult::Applied },
+	};
+	const FVector Push(500.0, 200.0, 250.0);
+	for (const FCase& Case : Cases)
+	{
+		const FCGFStrikeResult Result = UCGFCombatStatics::StrikeActor(Case.Target, DownStrike(Attacker, Case.Damage, Push));
+		TestEqual(FString::Printf(TEXT("%s: the damage's result"), Case.Name), ResultName(Result.Damage), ResultName(Case.Expected));
+		TestTrue(FString::Printf(TEXT("%s: pushed whole (%s)"), Case.Name, *Case.Target->GetCharacterMovement()->PendingLaunchVelocity.ToCompactString()),
+			Result.bPushed && Case.Target->GetCharacterMovement()->PendingLaunchVelocity.Equals(Push, 1.0));
+		TestTrue(FString::Printf(TEXT("%s: down"), Case.Name), Result.bKnockedDown && Case.Target->CombatComponent->IsKnockedDown());
+	}
+	TestEqual(TEXT("The friend is not hurt"), Friend->CombatComponent->GetHealth(), 100.f);
+	TestEqual(TEXT("No damage: not hurt"), Unhurt->CombatComponent->GetHealth(), 100.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_CannotGoDown, "VoxelCharacter.Strike.CannotGoDown", VC_STRIKE_FLAGS)
+bool FVCStrike_CannotGoDown::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeCannotDownWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AVCNPCCharacterBase* Animal = SpawnDowner(W.World, FVector(0.0, 0.0, 1000.0), MakeBareSet());
+	AVCNPCCharacterBase* Swimmer = SpawnDowner(W.World, FVector(1000.0, 0.0, 1000.0));
+	AVCNPCCharacterBase* NotAsked = SpawnDowner(W.World, FVector(2000.0, 0.0, 1000.0));
+	AVCCharacterBase* Seated = VCSeatTests::SpawnPlayer(W.World, FVector(3000.0, 0.0, 1000.0));
+	UVCTestSeat* Seat = VCSeatTests::SpawnSeat(W.World, FVector(3500.0, 0.0, 1000.0));
+	if (!Attacker || !Animal || !Swimmer || !NotAsked || !Seated || !Seat) { AddError(TEXT("Spawn failed")); return false; }
+	Swimmer->GetCharacterMovement()->SetMovementMode(MOVE_Swimming);
+	Seated->ActionMontages->ActionAnimSets = { MakeDownSet() };
+	TestTrue(TEXT("The player takes the seat"), ICGFSeatOccupantInterface::Execute_EnterSeat(Seated, Seat));
+
+	const FVector Push(500.0, 0.0, 250.0);
+	struct FCase
+	{
+		const TCHAR* Name;
+		AVCNPCCharacterBase* Target;
+		bool bAskDown;
+	};
+	const FCase Cases[] = {
+		{ TEXT("A set with no fall (an animal's)"), Animal, true },
+		{ TEXT("Swimming"), Swimmer, true },
+		{ TEXT("The strike asks for no knock-down"), NotAsked, false },
+	};
+	for (const FCase& Case : Cases)
+	{
+		const FCGFStrike Strike = Case.bAskDown ? DownStrike(Attacker, 40.f, Push) : MakeStrike(Attacker, 40.f, Push);
+		const FCGFStrikeResult Result = UCGFCombatStatics::StrikeActor(Case.Target, Strike);
+		TestEqual(FString::Printf(TEXT("%s: hurt"), Case.Name), Case.Target->CombatComponent->GetHealth(), 60.f);
+		TestTrue(FString::Printf(TEXT("%s: pushed"), Case.Name), Result.bPushed);
+		TestFalse(FString::Printf(TEXT("%s: the result says not down"), Case.Name), Result.bKnockedDown);
+		TestFalse(FString::Printf(TEXT("%s: not down"), Case.Name), Case.Target->CombatComponent->IsKnockedDown() || HasDownTag(Case.Target));
+	}
+
+	// Seated (the attacker is of the player's faction, so the strike is friendly and does not hurt): not pushed (its
+	// movement is off) and not down.
+	const FCGFStrikeResult SeatedResult = UCGFCombatStatics::StrikeActor(Seated, DownStrike(Attacker, 10.f, Push));
+	TestFalse(TEXT("Seated: not pushed"), SeatedResult.bPushed);
+	TestFalse(TEXT("Seated: the result says not down"), SeatedResult.bKnockedDown);
+	TestFalse(TEXT("Seated: not down"), Seated->CombatComponent->IsKnockedDown() || HasDownTag(Seated));
+	ICGFSeatOccupantInterface::Execute_LeaveSeat(Seated, Seat->StandAt);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_SecondStrikeRefused, "VoxelCharacter.Strike.SecondStrikeRefused", VC_STRIKE_FLAGS)
+bool FVCStrike_SecondStrikeRefused::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeSecondWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AVCNPCCharacterBase* Target = SpawnDowner(W.World, FVector(0.0, 0.0, 1000.0));
+	if (!Attacker || !Target) { AddError(TEXT("Spawn failed")); return false; }
+
+	TestTrue(TEXT("The first strike puts it down"), UCGFCombatStatics::StrikeActor(Target, DownStrike(Attacker, 20.f, FVector(800.0, 0.0, 300.0))).bKnockedDown);
+	TickMovement(Target); // the launch taken
+	const UCharacterMovementComponent* Move = Target->GetCharacterMovement();
+	const float Health = Target->CombatComponent->GetHealth();
+	const FVector Velocity = Move->Velocity;
+
+	const FCGFStrikeResult Second = UCGFCombatStatics::StrikeActor(Target, DownStrike(Attacker, 30.f, FVector(0.0, -900.0, 500.0)));
+	TestRefused(*this, TEXT("The second strike"), Second, ECGFDamageResult::Rejected_Down);
+	TestEqual(TEXT("Health unchanged"), Target->CombatComponent->GetHealth(), Health);
+	TestTrue(*FString::Printf(TEXT("Velocity unchanged (%s against %s)"), *Move->Velocity.ToCompactString(), *Velocity.ToCompactString()),
+		Move->Velocity.Equals(Velocity, 1.0e-3));
+	TestTrue(TEXT("No launch pending"), Move->PendingLaunchVelocity.IsNearlyZero());
+	TestTrue(TEXT("Still down"), Target->CombatComponent->IsKnockedDown());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_PlainDamageLands, "VoxelCharacter.Strike.PlainDamageLands", VC_STRIKE_FLAGS)
+bool FVCStrike_PlainDamageLands::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikePlainDamageWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AVCNPCCharacterBase* Target = SpawnDowner(W.World, FVector(0.0, 0.0, 1000.0));
+	if (!Attacker || !Target) { AddError(TEXT("Spawn failed")); return false; }
+
+	TestTrue(TEXT("Down"), UCGFCombatStatics::StrikeActor(Target, DownStrike(Attacker, 0.f, FVector(800.0, 0.0, 300.0))).bKnockedDown);
+	const int32 Played = Target->ActionMontages->GetActionsPlayed();
+	TestEqual(TEXT("A plain hit while down lands"), ResultName(UVCCombatStatics::ApplyDamageToActor(Target,
+		UVCCombatStatics::MakeDamageContext(Attacker, Attacker, 25.f, FGameplayTag(), false))), ResultName(ECGFDamageResult::Applied));
+	TestEqual(TEXT("and hurts"), Target->CombatComponent->GetHealth(), 75.f);
+	TestTrue(TEXT("Still down"), Target->CombatComponent->IsKnockedDown());
+	TestEqual(TEXT("No hit reaction stands the body up"), Target->ActionMontages->GetActionsPlayed(), Played);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_BlocksAbilities, "VoxelCharacter.Strike.BlocksAbilities", VC_STRIKE_FLAGS)
+bool FVCStrike_BlocksAbilities::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeAbilitiesWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AVCNPCCharacterBase* Target = SpawnDowner(W.World, FVector(0.0, 0.0, 1000.0));
+	if (!Attacker || !Target) { AddError(TEXT("Spawn failed")); return false; }
+	const UAbilitySystemComponent& ASC = *Target->GetAbilitySystemComponent();
+
+	struct FAbility
+	{
+		const TCHAR* Name;
+		const UGameplayAbility* Ability;
+	};
+	const FAbility Abilities[] = {
+		{ TEXT("Melee"), GetDefault<UVCMeleeAttackAbility>() },
+		{ TEXT("Ranged"), GetDefault<UVCRangedAttackAbility>() },
+		{ TEXT("Dodge"), GetDefault<UVCDodgeAbility>() },
+		{ TEXT("Block"), GetDefault<UVCBlockAbility>() },
+	};
+	for (const FAbility& Entry : Abilities)
+	{
+		TestTrue(FString::Printf(TEXT("%s: its tags allow it before"), Entry.Name), Entry.Ability->DoesAbilitySatisfyTagRequirements(ASC));
+	}
+	TestTrue(TEXT("Down"), UCGFCombatStatics::StrikeActor(Target, DownStrike(Attacker, 0.f, FVector(800.0, 0.0, 300.0))).bKnockedDown);
+	for (const FAbility& Entry : Abilities)
+	{
+		TestFalse(FString::Printf(TEXT("%s: blocked while down"), Entry.Name), Entry.Ability->DoesAbilitySatisfyTagRequirements(ASC));
+	}
+	Target->CombatComponent->EndKnockDown();
+	TestFalse(TEXT("Up again"), Target->CombatComponent->IsKnockedDown());
+	for (const FAbility& Entry : Abilities)
+	{
+		TestTrue(FString::Printf(TEXT("%s: allowed again after"), Entry.Name), Entry.Ability->DoesAbilitySatisfyTagRequirements(ASC));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_EndsWhatItDid, "VoxelCharacter.Strike.EndsWhatItDid", VC_STRIKE_FLAGS)
+bool FVCStrike_EndsWhatItDid::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeEndsWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AVCCharacterBase* Player = VCSeatTests::SpawnPlayer(W.World, VCSeatTests::Start);
+	if (!Attacker || !Player) { AddError(TEXT("Spawn failed")); return false; }
+	UVCActionAnimSet* Set = MakeDownSet(/*bBody=*/true);
+	Player->ActionMontages->ActionAnimSets = { Set };
+	UAnimInstance* Anim = GiveBody(Player);
+	if (!TestNotNull(TEXT("A body that plays montages"), Anim))
+	{
+		return false;
+	}
+
+	FVCSeatTestAccess::HoldAim(*Player);
+	FVCSeatTestAccess::NockArrow(*Player);
+	FVCSeatTestAccess::MarkReloading(*Player);
+	FVCSeatTestAccess::MarkBlocking(*Player);
+	Player->ActionMontages->PlayActionLocal(EVCAnimAction::Attack, 0);
+	UAnimMontage* Attack = Set->AttackCombo[0];
+	TestTrue(TEXT("Before: aiming, an arrow nocked, reloading, the guard up"),
+		Player->IsAiming() && Player->IsArrowNocked() && Player->IsReloading() && Player->IsBlocking());
+	TestTrue(TEXT("Before: the attack plays"), Anim->Montage_IsPlaying(Attack));
+#if WITH_INTERACTION_PLUGIN
+	UInteractionComponent* Interaction = Player->FindComponentByClass<UInteractionComponent>();
+	UInteractableComponent* Point = nullptr;
+	if (TestNotNull(TEXT("The player has an interaction component"), Interaction))
+	{
+		AActor* Owner = W.World->SpawnActor<AActor>();
+		USceneComponent* Root = NewObject<USceneComponent>(Owner, TEXT("Root"));
+		Owner->SetRootComponent(Root);
+		Root->RegisterComponent();
+		Owner->SetActorLocation(VCSeatTests::Start + FVector(100.0, 0.0, 0.0));
+		Point = NewObject<UInteractableComponent>(Owner, TEXT("Point"));
+		Point->RegisterComponent();
+		FInteractionOption Option;
+		Option.InteractionType = CGFGameplayTags::Interaction_Type_Use;
+		Option.bRequiresHold = true;
+		Option.HoldDuration = 1.f;
+		Point->InteractionOptions.Add(Option);
+		Interaction->CurrentBestTarget = Point;
+		FVCSeatTestAccess::Interact(*Player);
+		TestEqual(TEXT("Before: an interaction is held"), static_cast<int32>(Interaction->ChanneledState), static_cast<int32>(EChanneledState::Channeling));
+	}
+#endif
+
+	TestTrue(TEXT("Down"), UCGFCombatStatics::StrikeActor(Player, DownStrike(Attacker, 0.f, FVector(800.0, 0.0, 300.0))).bKnockedDown);
+	TestFalse(TEXT("Down: not aiming"), Player->IsAiming());
+	TestFalse(TEXT("Down: no draw held"), FVCSeatTestAccess::HoldsDraw(*Player));
+	TestFalse(TEXT("Down: no arrow nocked"), Player->IsArrowNocked());
+	TestFalse(TEXT("Down: no reload"), Player->IsReloading());
+	TestFalse(TEXT("Down: the guard is down"), Player->IsBlocking());
+	const FAnimMontageInstance* AttackInstance = Anim->GetActiveInstanceForMontage(Attack);
+	TestTrue(TEXT("Down: the attack's montage is ended"), !AttackInstance || AttackInstance->IsStopped());
+#if WITH_INTERACTION_PLUGIN
+	if (Interaction)
+	{
+		TestEqual(TEXT("Down: the interaction's hold is ended"), static_cast<int32>(Interaction->ChanneledState), static_cast<int32>(EChanneledState::Idle));
+	}
+#endif
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_Input, "VoxelCharacter.Strike.Input", VC_STRIKE_FLAGS)
+bool FVCStrike_Input::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeInputWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AVCCharacterBase* Player = VCSeatTests::SpawnPlayer(W.World, VCSeatTests::Start);
+	APlayerController* Controller = Player ? Cast<APlayerController>(Player->GetController()) : nullptr;
+	if (!Attacker || !TestNotNull(TEXT("The player and its controller"), Controller))
+	{
+		return false;
+	}
+	Player->ActionMontages->ActionAnimSets = { MakeDownSet() };
+
+	const auto MoveTakes = [Player]()
+	{
+		FVCSeatTestAccess::Move(*Player, FVector2D(0.0, 1.0));
+		return !Player->ConsumeMovementInputVector().IsNearlyZero();
+	};
+	const auto LookTakes = [Player, Controller]()
+	{
+		Controller->RotationInput = FRotator::ZeroRotator;
+		FVCSeatTestAccess::Look(*Player, FVector2D(3.0, 2.0));
+		const bool bTurned = !Controller->RotationInput.IsNearlyZero();
+		Controller->RotationInput = FRotator::ZeroRotator;
+		return bTurned;
+	};
+	TestTrue(TEXT("Before: the move key moves"), MoveTakes());
+	TestTrue(TEXT("Before: the look turns"), LookTakes());
+
+	TestTrue(TEXT("Down"), UCGFCombatStatics::StrikeActor(Player, DownStrike(Attacker, 0.f, FVector(800.0, 0.0, 300.0))).bKnockedDown);
+	TestTrue(TEXT("Down: the move input is ignored"), Player->IsMoveInputIgnored());
+	TestFalse(TEXT("Down: the move key moves nothing"), MoveTakes());
+	TestTrue(TEXT("Down: the look still turns"), LookTakes());
+	FVCSeatTestAccess::Jump(*Player);
+	TestFalse(TEXT("Down: the jump key does nothing"), static_cast<bool>(Player->bPressedJump));
+
+	Player->CombatComponent->EndKnockDown();
+	TestFalse(TEXT("After: the move input is not ignored"), Player->IsMoveInputIgnored());
+	TestTrue(TEXT("After: the move key moves"), MoveTakes());
+	TestTrue(TEXT("After: the look turns"), LookTakes());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_NPCHolds, "VoxelCharacter.Strike.NPCHolds", VC_STRIKE_FLAGS)
+bool FVCStrike_NPCHolds::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	// The decision: a visible target in reach is an attack, unless the pawn lies; then the state it had is kept.
+	FVCNPCAIDecisionInput In;
+	In.bAIEnabled = true;
+	In.bHasTarget = true;
+	In.bTargetVisible = true;
+	In.DistanceToTarget = 100.f;
+	const EVCNPCAIState Standing = AVCNPCAIController::DecideState(In, EVCNPCAIState::Idle, 150.f, 5.f, 3000.f);
+	TestTrue(TEXT("Standing: it engages"), Standing == EVCNPCAIState::Attack || Standing == EVCNPCAIState::Chase);
+	In.bPawnKnockedDown = true;
+	TestTrue(TEXT("Down: from Idle it stays Idle"), AVCNPCAIController::DecideState(In, EVCNPCAIState::Idle, 150.f, 5.f, 3000.f) == EVCNPCAIState::Idle);
+	TestTrue(TEXT("Down: a chase is kept, not turned into an attack"),
+		AVCNPCAIController::DecideState(In, EVCNPCAIState::Chase, 150.f, 5.f, 3000.f) == EVCNPCAIState::Chase);
+
+	// The brain: it reads its pawn down, asks for no move and keeps its target; up again it engages.
+	VCTesting::FPlayWorld W(TEXT("VCStrikeNPCHoldsWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AVCNPCCharacterBase* NPC = SpawnDowner(W.World, FVector(0.0, 0.0, 1000.0));
+	AVCNPCCharacterBase* Prey = SpawnCombatant(W.World, CGFGameplayTags::Faction_Player, 100.f, 0.f, 0.f, FVector(100.0, 0.0, 1000.0));
+	AVCNPCAIController* Brain = NPC ? Cast<AVCNPCAIController>(NPC->GetController()) : nullptr;
+	if (!Attacker || !Prey || !TestNotNull(TEXT("The NPC's brain"), Brain))
+	{
+		return false;
+	}
+	Brain->SetAIEnabled(true);
+	TestTrue(TEXT("Down"), UCGFCombatStatics::StrikeActor(NPC, DownStrike(Attacker, 0.f, FVector(100.0, 0.0, 0.0))).bKnockedDown);
+	FVCSeatTestAccess::Remember(*Brain, Prey);
+	FVCSeatTestAccess::Think(*Brain);
+	TestTrue(TEXT("Down: the brain does not engage"), Brain->GetAIState() == EVCNPCAIState::Idle);
+	TestTrue(TEXT("Down: the target is kept"), Brain->GetTarget() == Prey);
+	static_cast<AActor*>(Brain)->Tick(Dt);
+	TestTrue(TEXT("Down: no move asked for"), NPC->GetPendingMovementInputVector().IsNearlyZero());
+
+	NPC->CombatComponent->EndKnockDown();
+	FVCSeatTestAccess::Think(*Brain);
+	TestTrue(TEXT("Up: it engages"), Brain->GetAIState() == EVCNPCAIState::Attack || Brain->GetAIState() == EVCNPCAIState::Chase);
+	Brain->SetAIEnabled(false);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_GetsUp, "VoxelCharacter.Strike.GetsUp", VC_STRIKE_FLAGS)
+bool FVCStrike_GetsUp::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeGetsUpWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	AVCNPCCharacterBase* NPC = SpawnDowner(W.World, FVector(0.0, 0.0, 150.0));
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !NPC) { AddError(TEXT("Spawn failed")); return false; }
+	UVCCombatComponent* Combat = NPC->CombatComponent;
+	Step(W.World, 30);
+	TestEqual(TEXT("On the floor before"), ModeOf(NPC), static_cast<int32>(MOVE_Walking));
+
+	TestTrue(TEXT("Down"), UCGFCombatStatics::StrikeActor(NPC, DownStrike(Attacker, 0.f, FVector(300.0, 0.0, 200.0), 2.5f)).bKnockedDown);
+	Step(W.World, 144); // 2.4 s
+	TestTrue(TEXT("At 2.4 s: still down"), Combat->IsKnockedDown());
+	TestTrue(TEXT("At 2.4 s: no get-up yet"), NPC->ActionMontages->GetLastAction() != EVCAnimAction::GetUp);
+	TestEqual(TEXT("At 2.4 s: landed"), ModeOf(NPC), static_cast<int32>(MOVE_Walking));
+	Step(W.World, 9); // 2.55 s
+	TestTrue(TEXT("Past 2.5 s on the ground: the get-up was sent"), NPC->ActionMontages->GetLastAction() == EVCAnimAction::GetUp);
+	TestTrue(TEXT("In the get-up: still down"), Combat->IsKnockedDown() && HasDownTag(NPC));
+	TestTrue(TEXT("In the get-up"), Combat->IsGettingUp());
+	Step(W.World, 63); // 3.6 s: the get-up's 1.25 s not over
+	TestTrue(TEXT("Before the get-up's end: still down"), Combat->IsKnockedDown() && HasDownTag(NPC));
+	Step(W.World, 18); // 3.9 s
+	TestFalse(TEXT("The get-up's length later: up"), Combat->IsKnockedDown());
+	TestFalse(TEXT("The tag is off"), HasDownTag(NPC));
+	TestFalse(TEXT("Not getting up any more"), Combat->IsGettingUp());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_WaitsToLand, "VoxelCharacter.Strike.WaitsToLand", VC_STRIKE_FLAGS)
+bool FVCStrike_WaitsToLand::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeWaitsToLandWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	// 50 m above the floor: about 3.2 s of fall.
+	AVCNPCCharacterBase* NPC = SpawnDowner(W.World, FVector(2000.0, 0.0, 5000.0));
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !NPC) { AddError(TEXT("Spawn failed")); return false; }
+	UVCCombatComponent* Combat = NPC->CombatComponent;
+
+	TestTrue(TEXT("Down"), UCGFCombatStatics::StrikeActor(NPC, DownStrike(Attacker, 0.f, FVector(100.0, 0.0, 0.0), 2.5f)).bKnockedDown);
+	int32 LandFrame = -1;
+	int32 GetUpFrame = -1;
+	for (int32 Frame = 1; Frame <= 360; ++Frame) // 6 s
+	{
+		Step(W.World, 1);
+		if (LandFrame < 0 && ModeOf(NPC) == static_cast<int32>(MOVE_Walking))
+		{
+			LandFrame = Frame;
+		}
+		if (GetUpFrame < 0 && NPC->ActionMontages->GetLastAction() == EVCAnimAction::GetUp)
+		{
+			GetUpFrame = Frame;
+		}
+		if (Frame == 156) // 2.6 s
+		{
+			TestEqual(TEXT("At 2.6 s: still in the air"), ModeOf(NPC), static_cast<int32>(MOVE_Falling));
+			TestTrue(TEXT("At 2.6 s: no get-up in the air"), GetUpFrame < 0 && Combat->IsKnockedDown());
+		}
+	}
+	TestTrue(*FString::Printf(TEXT("It landed (frame %d)"), LandFrame), LandFrame > 156);
+	TestTrue(*FString::Printf(TEXT("The get-up came once on the ground (frame %d, landed %d)"), GetUpFrame, LandFrame),
+		GetUpFrame >= LandFrame && GetUpFrame <= LandFrame + 8);
+	Step(W.World, 120);
+	TestFalse(TEXT("Up after its get-up"), Combat->IsKnockedDown());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_Seconds, "VoxelCharacter.Strike.Seconds", VC_STRIKE_FLAGS)
+bool FVCStrike_Seconds::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("0: 0.1"), UVCCombatComponent::ClampDownSeconds(0.f), 0.1f);
+	TestEqual(TEXT("Negative: 0.1"), UVCCombatComponent::ClampDownSeconds(-4.f), 0.1f);
+	TestEqual(TEXT("Huge: 30"), UVCCombatComponent::ClampDownSeconds(1.0e9f), 30.f);
+	TestEqual(TEXT("In range: kept"), UVCCombatComponent::ClampDownSeconds(2.5f), 2.5f);
+	TestEqual(TEXT("Not a number: 2.5"), UVCCombatComponent::ClampDownSeconds(std::numeric_limits<float>::quiet_NaN()), 2.5f);
+	TestEqual(TEXT("Infinite: 2.5"), UVCCombatComponent::ClampDownSeconds(std::numeric_limits<float>::infinity()), 2.5f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_DeathWhileDown, "VoxelCharacter.Strike.DeathWhileDown", VC_STRIKE_FLAGS)
+bool FVCStrike_DeathWhileDown::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeDeathWhileDownWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	AVCNPCCharacterBase* NPC = SpawnDowner(W.World, FVector(0.0, 0.0, 150.0));
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !NPC) { AddError(TEXT("Spawn failed")); return false; }
+	Step(W.World, 30);
+
+	TestTrue(TEXT("Down"), UCGFCombatStatics::StrikeActor(NPC, DownStrike(Attacker, 0.f, FVector(300.0, 0.0, 200.0))).bKnockedDown);
+	Step(W.World, 30);
+	UVCCombatStatics::ApplyDamageToActor(NPC, UVCCombatStatics::MakeDamageContext(Attacker, Attacker, 1000.f, FGameplayTag(), false));
+	TestTrue(TEXT("Dead"), NPC->IsDead());
+	TestFalse(TEXT("Dead: not knocked down"), NPC->CombatComponent->IsKnockedDown());
+	TestFalse(TEXT("Dead: the tag is off"), HasDownTag(NPC));
+	Step(W.World, 300); // 5 s
+	TestTrue(TEXT("No get-up later"), NPC->ActionMontages->GetLastAction() != EVCAnimAction::GetUp);
+	TestFalse(TEXT("Still not knocked down"), NPC->CombatComponent->IsKnockedDown());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_Respawn, "VoxelCharacter.Strike.Respawn", VC_STRIKE_FLAGS)
+bool FVCStrike_Respawn::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeRespawnWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AVCNPCCharacterBase* NPC = SpawnDowner(W.World, FVector(0.0, 0.0, 1000.0));
+	AVCCharacterBase* Player = VCSeatTests::SpawnPlayer(W.World, VCSeatTests::Start + FVector(0.0, 2000.0, 0.0));
+	AController* Controller = Player ? Player->GetController() : nullptr;
+	UAbilitySystemComponent* PlayerASC = Player ? Player->GetAbilitySystemComponent() : nullptr;
+	if (!Attacker || !NPC || !Controller || !TestNotNull(TEXT("The player's ability system"), PlayerASC)) { AddError(TEXT("Spawn failed")); return false; }
+	Player->ActionMontages->ActionAnimSets = { MakeDownSet() };
+
+	// A revive clears it.
+	TestTrue(TEXT("Down"), UCGFCombatStatics::StrikeActor(NPC, DownStrike(Attacker, 0.f, FVector(800.0, 0.0, 300.0))).bKnockedDown);
+	NPC->CombatComponent->Revive(1.f);
+	TestFalse(TEXT("Revived: not down"), NPC->CombatComponent->IsKnockedDown());
+	TestFalse(TEXT("Revived: the tag is off"), HasDownTag(NPC));
+
+	// A player's body that goes while down leaves no tag on the player state's ability system.
+	TestTrue(TEXT("The player down"), UCGFCombatStatics::StrikeActor(Player, DownStrike(Attacker, 0.f, FVector(800.0, 0.0, 300.0))).bKnockedDown);
+	TestTrue(TEXT("The player state's ability system has the tag"), PlayerASC->HasMatchingGameplayTag(CGFGameplayTags::State_KnockedDown));
+	Controller->UnPossess();
+	Player->Destroy();
+	TestFalse(TEXT("The body gone: the tag is off"), PlayerASC->HasMatchingGameplayTag(CGFGameplayTags::State_KnockedDown));
+
+	// A tag left on it all the same (however it came there) goes with the next avatar.
+	PlayerASC->AddLooseGameplayTag(CGFGameplayTags::State_KnockedDown, 1, EGameplayTagReplicationState::TagOnly);
+	AVCCharacterBase* Next = VCSeatTests::SpawnBody(W.World, VCSeatTests::Start + FVector(0.0, 4000.0, 0.0));
+	if (!TestNotNull(TEXT("The next avatar"), Next))
+	{
+		return false;
+	}
+	Controller->Possess(Next);
+	TestFalse(TEXT("A new avatar: not down"), Next->CombatComponent->IsKnockedDown());
+	TestFalse(TEXT("A new avatar: the leftover tag is off"), PlayerASC->HasMatchingGameplayTag(CGFGameplayTags::State_KnockedDown));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_OddStates, "VoxelCharacter.Strike.OddStates", VC_STRIKE_FLAGS)
+bool FVCStrike_OddStates::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeOddStatesWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	AVCNPCCharacterBase* Rising = SpawnDowner(W.World, FVector(0.0, 0.0, 150.0));
+	AVCNPCCharacterBase* Falling = SpawnDowner(W.World, FVector(0.0, 6000.0, 3000.0)); // 30 m up: in the air at the strike
+	AVCNPCCharacterBase* Flying = SpawnDowner(W.World, FVector(0.0, 2000.0, 150.0));
+	AVCNPCCharacterBase* Dead = SpawnDowner(W.World, FVector(0.0, 4000.0, 150.0));
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !Rising || !Falling || !Flying || !Dead) { AddError(TEXT("Spawn failed")); return false; }
+	Step(W.World, 30);
+	const FVector Push(300.0, 0.0, 200.0);
+
+	// During its own get-up: refused as down.
+	TestTrue(TEXT("Rising: down"), UCGFCombatStatics::StrikeActor(Rising, DownStrike(Attacker, 0.f, Push)).bKnockedDown);
+	Step(W.World, 153); // 2.55 s
+	TestTrue(TEXT("Rising: in its get-up"), Rising->CombatComponent->IsGettingUp());
+	TestRefused(*this, TEXT("A strike during the get-up"), UCGFCombatStatics::StrikeActor(Rising, DownStrike(Attacker, 10.f, Push)), ECGFDamageResult::Rejected_Down);
+
+	// Already falling: it goes down. (Set so: an NPC far from any player may not have run its first movement tick yet.)
+	Falling->GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+	TestEqual(TEXT("Falling: in the air"), ModeOf(Falling), static_cast<int32>(MOVE_Falling));
+	TestTrue(TEXT("Falling: down"), UCGFCombatStatics::StrikeActor(Falling, DownStrike(Attacker, 0.f, Push)).bKnockedDown);
+
+	// In debug flight: hurt and pushed as it can be, not down.
+	Cast<UVCMovementComponent>(Flying->GetCharacterMovement())->SetDebugFlight(true);
+	TestFalse(TEXT("Debug flight: not down"), UCGFCombatStatics::StrikeActor(Flying, DownStrike(Attacker, 10.f, Push)).bKnockedDown);
+	Cast<UVCMovementComponent>(Flying->GetCharacterMovement())->SetDebugFlight(false);
+
+	// Between death and respawn: refused as dead.
+	Dead->CombatComponent->Kill(FCGFDamageContext());
+	TestRefused(*this, TEXT("Dead"), UCGFCombatStatics::StrikeActor(Dead, DownStrike(Attacker, 10.f, Push)), ECGFDamageResult::Rejected_Dead);
+
+	Step(W.World, 800, 0.05f); // 40 s
+	for (AVCNPCCharacterBase* NPC : { Rising, Falling, Flying, Dead })
+	{
+		TestFalse(*FString::Printf(TEXT("%s: not down after 40 s"), *NPC->GetName()), NPC->CombatComponent->IsKnockedDown() || HasDownTag(NPC));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_GoneWhileDown, "VoxelCharacter.Strike.GoneWhileDown", VC_STRIKE_FLAGS)
+bool FVCStrike_GoneWhileDown::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeGoneWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	AVCNPCCharacterBase* Destroyed = SpawnDowner(W.World, FVector(0.0, 0.0, 150.0));
+	AVCCharacterBase* Player = VCSeatTests::SpawnPlayer(W.World, FVector(0.0, 3000.0, 150.0));
+	AController* Controller = Player ? Player->GetController() : nullptr;
+	UAbilitySystemComponent* PlayerASC = Player ? Player->GetAbilitySystemComponent() : nullptr;
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !Destroyed || !Controller || !PlayerASC) { AddError(TEXT("Spawn failed")); return false; }
+	Player->ActionMontages->ActionAnimSets = { MakeDownSet() };
+	Step(W.World, 30);
+
+	const FVector Push(300.0, 0.0, 200.0);
+	TestTrue(TEXT("The NPC down"), UCGFCombatStatics::StrikeActor(Destroyed, DownStrike(Attacker, 0.f, Push)).bKnockedDown);
+	TestTrue(TEXT("The player down"), UCGFCombatStatics::StrikeActor(Player, DownStrike(Attacker, 0.f, Push)).bKnockedDown);
+
+	FWarningCapture Warnings;
+	Destroyed->Destroy();
+	Controller->UnPossess();
+	Step(W.World, 400, 0.05f); // 20 s: past its seconds, a wait for the ground and a get-up
+	const FString Logged = Warnings.Joined();
+	TestTrue(*FString::Printf(TEXT("Nothing logged at Warning (%s)"), *Logged), Logged.IsEmpty());
+	TestFalse(TEXT("The body with no controller is up"), Player->CombatComponent->IsKnockedDown());
+	TestFalse(TEXT("and the player state's ability system has no tag"), PlayerASC->HasMatchingGameplayTag(CGFGameplayTags::State_KnockedDown));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_LearnsLate, "VoxelCharacter.Strike.LearnsLate", VC_STRIKE_FLAGS)
+bool FVCStrike_LearnsLate::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeLearnsLateWorld"), /*bDestroyActorsFirst=*/true);
+	UVCActionAnimSet* Set = MakeDownSet(/*bBody=*/true);
+	AVCNPCCharacterBase* NPC = SpawnDowner(W.World, FVector(0.0, 0.0, 1000.0), Set);
+	AVCNPCCharacterBase* Other = SpawnDowner(W.World, FVector(1000.0, 0.0, 1000.0), MakeDownSet(/*bBody=*/true));
+	UAnimInstance* Anim = NPC ? GiveBody(NPC) : nullptr;
+	UAnimInstance* OtherAnim = Other ? GiveBody(Other) : nullptr;
+	if (!TestNotNull(TEXT("A body"), Anim) || !TestNotNull(TEXT("Another body"), OtherAnim))
+	{
+		return false;
+	}
+	// The struct is replicated, with its notification.
+	const FProperty* Property = FindFProperty<FProperty>(UVCCombatComponent::StaticClass(), TEXT("KnockDown"));
+	TestTrue(TEXT("KnockDown is replicated with a notification"), Property && Property->HasAllPropertyFlags(CPF_Net | CPF_RepNotify));
+	TestTrue(TEXT("notifying OnRep_KnockDown"), Property && Property->RepNotifyFunc == FName(TEXT("OnRep_KnockDown")));
+	UClass* CombatClass = UVCCombatComponent::StaticClass();
+	CombatClass->SetUpRuntimeReplicationData();
+	TestTrue(TEXT("and among the class's replicated properties"), Property && CombatClass->ClassReps.ContainsByPredicate(
+		[Property](const FRepRecord& Record) { return Record.Property == Property; }));
+
+	// A client that learns of it with nothing playing: the lying pose, from the fall's end.
+	NPC->SetRole(ROLE_SimulatedProxy);
+	Other->SetRole(ROLE_SimulatedProxy);
+	FVCStrikeTestAccess::Receive(*NPC->CombatComponent, true, EVCHitDirection::Back);
+	UAnimMontage* Fall = Set->KnockDown.Back;
+	TestTrue(TEXT("The back's fall plays"), Anim->Montage_IsPlaying(Fall));
+	TestTrue(TEXT("from its end"), FMath::IsNearlyEqual(Anim->Montage_GetPosition(Fall), Fall->GetPlayLength(), 1.0e-3f));
+	Step(W.World, 30);
+	// Held: still active at full weight (a montage with no auto blend-out that played out no longer counts as playing).
+	const FAnimMontageInstance* Held = Anim->GetActiveInstanceForMontage(Fall);
+	TestTrue(*FString::Printf(TEXT("Half a second on, the lying pose is still held (instance %s, playing %d)"), Held ? TEXT("active") : TEXT("gone"),
+		Held ? static_cast<int32>(Held->IsPlaying()) : -1), Held && Anim->Montage_IsActive(Fall));
+	TestTrue(*FString::Printf(TEXT("at the fall's end (%.4f of %.4f)"), Anim->Montage_GetPosition(Fall), Fall->GetPlayLength()),
+		FMath::IsNearlyEqual(Anim->Montage_GetPosition(Fall), Fall->GetPlayLength(), 1.0e-3f));
+
+	// A clearing that arrives with nothing playing changes nothing.
+	const int32 OtherPlayed = Other->ActionMontages->GetActionsPlayed();
+	FVCKnockDown WasDown;
+	WasDown.bDown = true;
+	FVCStrikeTestAccess::Receive(*Other->CombatComponent, false, EVCHitDirection::Front, WasDown);
+	TestEqual(TEXT("A clearing with nothing playing plays nothing"), Other->ActionMontages->GetActionsPlayed(), OtherPlayed);
+	TestFalse(TEXT("and nothing plays"), OtherAnim->IsAnyMontagePlaying());
+
+	// The clearing of the one that lies lets the pose go.
+	FVCKnockDown Lying;
+	Lying.bDown = true;
+	Lying.Side = EVCHitDirection::Back;
+	FVCStrikeTestAccess::Receive(*NPC->CombatComponent, false, EVCHitDirection::Back, Lying);
+	const FAnimMontageInstance* FallInstance = Anim->GetActiveInstanceForMontage(Fall);
+	TestTrue(TEXT("The clearing lets the lying pose go"), !FallInstance || FallInstance->IsStopped());
+
+	NPC->SetRole(ROLE_Authority);
+	Other->SetRole(ROLE_Authority);
+	return true;
+}
 
 #endif // WITH_AUTOMATION_TESTS

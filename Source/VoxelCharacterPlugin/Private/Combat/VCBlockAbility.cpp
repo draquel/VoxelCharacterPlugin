@@ -36,6 +36,7 @@ UVCBlockAbility::UVCBlockAbility()
 	ActivationOwnedTags.AddTag(CGFGameplayTags::State_Blocking);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Dead);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Downed);
+	ActivationBlockedTags.AddTag(CGFGameplayTags::State_KnockedDown);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Seated); // nobody fights from a seat (D295)
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_GuardBroken);
 }
@@ -84,7 +85,7 @@ bool UVCBlockAbility::CanStartBlock(const AActor* Avatar)
 	}
 	const UAbilitySystemComponent* ASC = UAbilitySystemGlobals::GetAbilitySystemComponentFromActor(Avatar, false);
 	return ASC && !ASC->HasMatchingGameplayTag(CGFGameplayTags::State_GuardBroken) && !ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Dead)
-		&& !ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Downed);
+		&& !ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Downed) && !ASC->HasMatchingGameplayTag(CGFGameplayTags::State_KnockedDown);
 }
 
 bool UVCBlockAbility::ReleaseBlock(UAbilitySystemComponent* ASC)
