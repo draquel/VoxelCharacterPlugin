@@ -41,7 +41,7 @@ Paths are under `Source/VoxelCharacterPlugin/Public/` (headers) and `Private/` (
 | Core | `VCTypes.h`, `VCGameplayTags.h` | `EVCViewMode`, `EVCSurfaceType`, `EVCVoxelModificationType`, `EVCOutOfHealthPolicy`, `EVCNPCBehavior`, `EVCNPCTemperament`, `EVCRespawnPolicy`, `FVCTerrainContext`, `FVCEquipmentSocketMapping`, `FVCItemSnapshot`, `FVCProgressionStats`, `FVCPlayerSaveState`; the native tags |
 | Movement | `UVCMovementComponent` | Voxel-aware character movement (players and NPCs): terrain context, swimming, sprint, planet gravity, block steps, embed resolve, world-edge push-back, debug flight |
 | Movement | `FVCGravityFrame` | Conversions between world space and the gravity frame |
-| Movement | `FVCTerrainQueryHelper` | Static terrain queries: `QueryTerrainContext`, `IsPositionUnderwater`, `SampleWaterSurface` (the world's sample of the water over a position, `UVoxelChunkManager::SampleWater`: the depth under the surface of the sea, the lake or the river reach there and its up, and whether water is there: what a view or an effect at the surface needs), `FindSpawnablePosition` and the pure spawn searches |
+| Movement | `FVCTerrainQueryHelper` | Static terrain queries: `QueryTerrainContext`, `IsPositionUnderwater`, `SampleWaterSurface` (the world's sample of the water over a position, `UVoxelChunkManager::SampleWater`: the depth under the surface of the sea, the lake or the river reach there and its up, and whether water is there: what a view or an effect at the surface needs), `FindSpawnablePosition` and the pure spawn searches, `IsSpawnGround` and `TraceSpawnGround` (the spawn's ground trace, skipping a tree and a body, G480) |
 | Camera | `UVCCameraManager`, `UVCCameraModeBase`, `UVCFirstPersonCameraMode`, `UVCThirdPersonCameraMode` | The camera mode stack and its blend; third-person collision against voxel terrain; the block-step ease |
 | Camera | `UVCUnderwaterPostProcess` | The local player's view under water: the waterline, a tint and a fog by scene depth from a post-process material, a vignette and bloom, a loop; on that player's pawn only (Water, below) |
 | Effects | `UVCWaterEffectsComponent` | A character's splash, wake and their sounds at the water's surface, from its own movement mode on every machine but a dedicated server (Water, below) |
@@ -1512,7 +1512,17 @@ A pawn spawns frozen (`FreezeForTerrainWait`: no movement, no collision) until t
    world), and the chunk half a chunk under it along local down, in every kind of world (G84, 2026-11-02: a heightmap
    pawn in the lower half of its chunk stands on the layer below and was released before that chunk had collision).
    Test `VoxelCharacter.Terrain.WaitChunkUnderFeet`.
-3. `PlaceOnTerrainAndResume` traces along local up for the surface, stands the pawn upright and restores movement.
+3. `PlaceOnTerrainAndResume` traces along local up for the surface (`FVCTerrainQueryHelper::TraceSpawnGround`: a sphere
+   sweep, then a line, on the world-static channel with pawns ignored), stands the pawn upright and restores movement.
+   The trace stops on the ground, not on what stands on it (G480, 2026-12-22): a hit that is not `IsSpawnGround` is
+   skipped (logged by name) and the trace goes on from the same start, at most eight times, then it counts as a miss. Not
+   ground: a component with the scatter's tag (`UVoxelScatterRenderer::GetScatterComponentTag`, set on every component
+   the scatter makes: a tree's HISM and its capsules), a skeletal mesh component (a corpse, which a respawn at the
+   death location lands on) and any component a pawn owns. A structure's floor is ground, instanced or not: a dungeon's
+   tiles are instanced, and a player who dies on a POI's platform comes back on it. Before this a respawn stood the pawn
+   on a spruce 8 m over the terrain, or on its own corpse. The exact-location resume (a load from a saved position)
+   keeps its own probe, which must find dungeon floors, and `vox.TP`'s settle takes the same trace. Test
+   `VoxelCharacter.Terrain.SpawnGround`.
 
 **Each machine waits for its own ground (G205).** Every machine that has the pawn runs the wait in its own world, since
 each cooks its own collision: the server, the owning client and the other clients. Two rules keep the frozen pawn from
