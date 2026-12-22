@@ -453,6 +453,17 @@ void AVCCharacterBase::BeginPlay()
 		// No wait: a client's own pawn it took before its play began reports now (G338; CanReportTerrainReady).
 		ReportTerrainReadyToServer();
 	}
+
+	// --- A knock-down learned before play began (a join, relevancy: the engine runs the RepNotifies before BeginPlay,
+	// so its first OnRep reached no listener): what a change to down does here, and the lying pose on the dressed body ---
+	if (!HasAuthority() && CombatComponent && CombatComponent->IsKnockedDown())
+	{
+		HandleKnockDownChanged(true, CombatComponent->GetKnockDownSide());
+		if (ActionMontages)
+		{
+			ActionMontages->CatchUpKnockDown();
+		}
+	}
 }
 
 void AVCCharacterBase::EndPlay(const EEndPlayReason::Type EndPlayReason)

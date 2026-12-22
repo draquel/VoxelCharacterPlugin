@@ -1371,4 +1371,66 @@ bool FVCStrike_LearnsLate::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_LearnsLateBeforeBeginPlay, "VoxelCharacter.Strike.LearnsLateBeforeBeginPlay", VC_STRIKE_FLAGS)
+bool FVCStrike_LearnsLateBeforeBeginPlay::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	// The engine's order for an actor a client first sees (a join, relevancy; DataChannel.cpp's ProcessBunch): its
+	// properties and their RepNotifies first, BeginPlay after (PostNetInit). So the first knock-down's OnRep finds nobody
+	// bound, and each listener must catch up with the state when play begins.
+	VCTesting::FPlayWorld W(TEXT("VCStrikeLearnsLateBeforeBeginPlayWorld"), /*bDestroyActorsFirst=*/true);
+	UVCActionAnimSet* Set = MakeDownSet(/*bBody=*/true);
+	USkeletalMesh* Cube = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+	const FTransform Transform(FVector(0.0, 0.0, 1000.0));
+	AVCNPCCharacterBase* NPC = W.World->SpawnActorDeferred<AVCNPCCharacterBase>(AVCNPCCharacterBase::StaticClass(), Transform,
+		nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	if (!TestNotNull(TEXT("The NPC"), NPC) || !TestNotNull(TEXT("The cube's mesh"), Cube))
+	{
+		return false;
+	}
+	NPC->StartingMaxHealth = 100.f;
+	NPC->DestroyAfterDeathDelay = 0.f;
+	NPC->bAIEnabled = false;
+	NPC->CombatComponent->FactionTag = CGFGameplayTags::Faction_Monster;
+	NPC->ActionMontages->ActionAnimSets.Add(Set);
+	// The body as the class's defaults give it: it registers, and its anim instance is made, with the actor.
+	USkeletalMeshComponent* Mesh = NPC->GetMesh();
+	Mesh->SetSkeletalMeshAsset(Cube);
+	Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	Mesh->SetAnimationMode(EAnimationMode::AnimationBlueprint);
+	Mesh->AnimClass = UAnimInstance::StaticClass();
+	// A client's copy: the knock-down arrives with the actor, and its OnRep runs before play begins.
+	NPC->SetRole(ROLE_SimulatedProxy);
+	FVCStrikeTestAccess::Receive(*NPC->CombatComponent, true, EVCHitDirection::Back);
+	TestFalse(TEXT("The OnRep came before BeginPlay"), NPC->HasActorBegunPlay());
+	NPC->FinishSpawning(Transform);
+	TestTrue(TEXT("Play has begun"), NPC->HasActorBegunPlay());
+
+	UAnimInstance* Anim = Mesh->GetAnimInstance();
+	if (!TestNotNull(TEXT("The body's anim instance"), Anim))
+	{
+		return false;
+	}
+	UAnimMontage* Fall = Set->KnockDown.Back;
+	TestTrue(TEXT("From its first frame: the back's fall is shown"), Anim->Montage_IsActive(Fall));
+	TestTrue(*FString::Printf(TEXT("at its end (%.4f of %.4f)"), Anim->Montage_GetPosition(Fall), Fall->GetPlayLength()),
+		FMath::IsNearlyEqual(Anim->Montage_GetPosition(Fall), Fall->GetPlayLength(), 1.0e-3f));
+	Step(W.World, 30);
+	TestTrue(TEXT("Half a second on, the lying pose is still held"), Anim->Montage_IsActive(Fall));
+
+	// The get-up as it reaches a client (the server's send), then the state's clearing.
+	NPC->ActionMontages->PlayActionLocal(EVCAnimAction::GetUp, static_cast<int32>(EVCHitDirection::Back));
+	TestTrue(TEXT("The get-up plays"), Anim->Montage_IsActive(Set->GetUp.Front));
+	TestFalse(TEXT("and the fall gives way to it"), Anim->Montage_IsActive(Fall));
+	FVCKnockDown Lying;
+	Lying.bDown = true;
+	Lying.Side = EVCHitDirection::Back;
+	FVCStrikeTestAccess::Receive(*NPC->CombatComponent, false, EVCHitDirection::Back, Lying);
+	TestFalse(TEXT("Up: no fall held"), Anim->Montage_IsActive(Fall));
+	TestFalse(TEXT("Up: not knocked down"), NPC->CombatComponent->IsKnockedDown());
+
+	NPC->SetRole(ROLE_Authority);
+	return true;
+}
+
 #endif // WITH_AUTOMATION_TESTS

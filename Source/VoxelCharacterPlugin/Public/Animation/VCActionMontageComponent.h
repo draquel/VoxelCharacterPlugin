@@ -576,6 +576,15 @@ public:
 	 */
 	void StopKnockDown();
 
+	/**
+	 * A machine without authority whose owner is knocked down already shows the lying pose (ShowKnockDown from its end).
+	 * For an actor a client first sees (a join, relevancy) the engine runs the RepNotifies before BeginPlay, so the
+	 * knock-down's first OnRep reached no listener: this component calls it in its BeginPlay, and each character again at
+	 * the end of its own, once its body is dressed (an appearance or an anim class set there would drop the montage).
+	 * Nothing happens with authority, or when the owner is not down.
+	 */
+	void CatchUpKnockDown();
+
 	/** How many actions this machine was asked to play (locally or by the multicast), for tests. */
 	int32 GetActionsPlayed() const { return ActionsPlayed; }
 

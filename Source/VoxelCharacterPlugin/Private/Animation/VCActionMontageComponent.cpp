@@ -577,8 +577,22 @@ void UVCActionMontageComponent::BeginPlay()
 		Combat->OnDied.AddUniqueDynamic(this, &UVCActionMontageComponent::HandleDied);
 		Combat->OnRevived.AddUniqueDynamic(this, &UVCActionMontageComponent::HandleRevived);
 	}
-	// The knock-down is state, which every machine has: each reacts to it (a late one shows the lying pose).
+	// The knock-down is state, which every machine has: each reacts to it (a late one shows the lying pose), and one
+	// that has it before play begins catches up now.
 	Combat->OnKnockDownChanged.AddUniqueDynamic(this, &UVCActionMontageComponent::HandleKnockDownChanged);
+	CatchUpKnockDown();
+}
+
+void UVCActionMontageComponent::CatchUpKnockDown()
+{
+	const AActor* Owner = GetOwner();
+	const UVCCombatComponent* Combat = Owner ? Owner->FindComponentByClass<UVCCombatComponent>() : nullptr;
+	if (!Combat || Owner->HasAuthority() || !Combat->IsKnockedDown())
+	{
+		return;
+	}
+	// A fall already active (shown a moment ago on the same body) is left as it is.
+	ShowKnockDown(Combat->GetKnockDownSide(), /*bFromItsEnd=*/true);
 }
 
 void UVCActionMontageComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)

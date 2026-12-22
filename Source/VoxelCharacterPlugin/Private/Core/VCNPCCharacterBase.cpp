@@ -282,6 +282,13 @@ void AVCNPCCharacterBase::BeginPlay()
 		CombatComponent->InitializeWithAbilitySystem(AbilitySystemComponent);
 	}
 	UpdateHealthBar();
+
+	// A knock-down learned before play began (a join, relevancy): the lying pose again on the body as its appearance
+	// dressed it above (the montage component's own catch-up ran on the body before it).
+	if (ActionMontages)
+	{
+		ActionMontages->CatchUpKnockDown();
+	}
 }
 
 void AVCNPCCharacterBase::SetTemperament(EVCNPCTemperament InTemperament)
