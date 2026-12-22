@@ -90,6 +90,26 @@ public:
 	ECGFDamageResult ApplyDamage(const FCGFDamageContext& Context);
 
 	/**
+	 * The checks that say this combatant cannot be hit at all, in their order: no authority, dead, no ability system,
+	 * invulnerable (State.Invulnerable or the owner's CanBeDamaged false), immune (IsImmuneToDamage). ApplyDamage and
+	 * ReceiveStrike both call it first. The faction rule is not one of them: a friendly hit can still be pushed.
+	 * @param Context The hit being checked.
+	 * @return The first refusal, or Applied when none refuses.
+	 */
+	ECGFDamageResult CanBeHit(const FCGFDamageContext& Context) const;
+
+	/**
+	 * The push the death that ended this combatant carried, in cm/s: a strike's push when a strike killed it, else zero.
+	 * Replicated with the death (set before bIsDead in the same update), so each machine's ragdoll starts with it.
+	 * Cleared by a revive and by binding a new ability system.
+	 * @return The death's push, world space, cm/s; zero when the death had none.
+	 */
+	FVector GetDeathPush() const { return DeathPush; }
+
+	/** The fastest a strike launches this combatant, cm/s (30 m/s): a faster push is cut to this speed. */
+	static constexpr float MaxStrikePushSpeed = 3000.f;
+
+	/**
 	 * Server-only. Force death regardless of health (downed timeout, scripted kills, debug).
 	 * @param Context Recorded as the killing hit; may be empty.
 	 */
@@ -158,6 +178,16 @@ public:
 	virtual bool IsDead_Implementation() const override { return bIsDead; }
 	virtual bool IsImmuneToDamage_Implementation(const FCGFDamageContext& Context) const override { return false; }
 
+	/**
+	 * Server only. A strike, in the order of the vehicle design's section 6.5: the hit checks (CanBeHit); the hurt
+	 * through ApplyDamage when the strike has damage (a friendly refusal still pushes); out of health, the death or the
+	 * downing as for any hit, the death carrying the push for the ragdoll; otherwise the launch.
+	 * @param Strike The hurt, the push and the knock-down asked for.
+	 * @return The checks' refusal, Rejected_Friendly, what ApplyDamage returned, or Applied for a strike with no damage;
+	 *         bPushed when the character was launched. Never knocked down yet.
+	 */
+	virtual FCGFStrikeResult ReceiveStrike_Implementation(const FCGFStrike& Strike) override;
+
 	// =================================================================
 	// UActorComponent
 	// =================================================================
@@ -166,6 +196,13 @@ public:
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 protected:
+	/**
+	 * The push of the strike that killed this combatant, cm/s (GetDeathPush). Set on the server before bIsDead, in the
+	 * same function, so it travels in the same update and is here when OnRep_IsDead starts a client's ragdoll.
+	 */
+	UPROPERTY(Replicated)
+	FVector_NetQuantize10 DeathPush = FVector::ZeroVector;
+
 	/** Replicated so clients can play death visuals without reading the ASC. */
 	UPROPERTY(ReplicatedUsing = OnRep_IsDead)
 	bool bIsDead = false;
@@ -193,6 +230,17 @@ protected:
 	void HandleDownedTimeout();
 
 	bool HasAuthority() const;
+
+	/**
+	 * Authority: launch the owning character with a strike's push (ACharacter::LaunchCharacter, both overrides).
+	 * @param Push The push, finite and cut to MaxStrikePushSpeed already, cm/s.
+	 * @return True when launched: false for a zero push, an owner that is not a character, or a movement mode of none
+	 *         (seated, dead).
+	 */
+	bool LaunchOwner(const FVector& Push);
+
+	/** The push of the strike being received, for EnterDead to keep as DeathPush; zero outside ReceiveStrike. */
+	FVector PendingStrikePush = FVector::ZeroVector;
 
 	/** ASC the Health delegate is bound on. */
 	TWeakObjectPtr<UAbilitySystemComponent> BoundASC;

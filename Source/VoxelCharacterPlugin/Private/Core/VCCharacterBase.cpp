@@ -1784,6 +1784,15 @@ void AVCCharacterBase::StartDeathRagdoll()
 	Body->SetCollisionProfileName(TEXT("Ragdoll"));
 	Body->SetSimulatePhysics(true);
 	StartRadialRagdoll(Body, GetCharacterMovement(), RagdollGravityDirection);
+	// A strike that killed throws the body: it starts with the strike's push, not from rest (zero for any other death).
+	if (CombatComponent)
+	{
+		const FVector Push = CombatComponent->GetDeathPush();
+		if (!Push.IsZero())
+		{
+			Body->SetAllPhysicsLinearVelocity(Push);
+		}
+	}
 	// A corpse's settle wait counts from here, not from a hold before it.
 	if (const UWorld* World = GetWorld())
 	{

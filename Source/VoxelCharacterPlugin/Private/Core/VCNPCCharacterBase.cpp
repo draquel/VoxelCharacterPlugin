@@ -398,6 +398,12 @@ void AVCNPCCharacterBase::HandleDied(const FCGFDamageContext& Context)
 			Body->SetSimulatePhysics(true);
 			bRagdolled = true;
 			AVCCharacterBase::StartRadialRagdoll(Body, GetCharacterMovement(), RagdollGravityDirection);
+			// A strike that killed throws the body: it starts with the strike's push, not from rest (zero for any other death).
+			const FVector Push = CombatComponent ? CombatComponent->GetDeathPush() : FVector::ZeroVector;
+			if (!Push.IsZero())
+			{
+				Body->SetAllPhysicsLinearVelocity(Push);
+			}
 			SetActorTickEnabled(true); // Tick applies the pull toward a planet's centre and the water's lift
 		}
 	}

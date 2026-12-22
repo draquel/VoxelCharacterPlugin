@@ -12,6 +12,8 @@
 #include "GameplayEffect.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
 
@@ -27,6 +29,7 @@ void UVCCombatComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& O
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
 	DOREPLIFETIME_CONDITION(UVCCombatComponent, FactionTag, COND_InitialOnly);
+	DOREPLIFETIME(UVCCombatComponent, DeathPush);
 	DOREPLIFETIME(UVCCombatComponent, bIsDead);
 	DOREPLIFETIME(UVCCombatComponent, bIsDowned);
 }
@@ -64,6 +67,12 @@ UAbilitySystemComponent* UVCCombatComponent::GetAbilitySystemComponent() const
 void UVCCombatComponent::InitializeWithAbilitySystem(UAbilitySystemComponent* ASC)
 {
 	UninitializeFromAbilitySystem();
+
+	// A new binding starts with no death behind it (the server's: the push is replicated state).
+	if (HasAuthority())
+	{
+		DeathPush = FVector::ZeroVector;
+	}
 
 	if (!ASC)
 	{
@@ -124,26 +133,13 @@ float UVCCombatComponent::GetHealthNormalized() const
 
 ECGFDamageResult UVCCombatComponent::ApplyDamage(const FCGFDamageContext& Context)
 {
-	if (!HasAuthority())
+	// The hit checks first. Immunity is the last of them, but a plain hit has always met the faction rule before it: a
+	// friendly hit on an immune target stays Rejected_Friendly, so the immunity's refusal waits for the faction check.
+	const ECGFDamageResult HitCheck = CanBeHit(Context);
+	const bool bImmune = HitCheck == ECGFDamageResult::Rejected_ByTarget;
+	if (HitCheck != ECGFDamageResult::Applied && !bImmune)
 	{
-		return ECGFDamageResult::Rejected_NotAuthority;
-	}
-	if (bIsDead)
-	{
-		return ECGFDamageResult::Rejected_Dead;
-	}
-
-	UAbilitySystemComponent* TargetASC = GetAbilitySystemComponent();
-	if (!TargetASC)
-	{
-		return ECGFDamageResult::Rejected_NoAbilitySystem;
-	}
-	// The engine's damage switch (AActor::bCanBeDamaged: the God cheat, the voxel streaming benchmark's
-	// flown pawn) counts as invulnerable too.
-	const AActor* Owner = GetOwner();
-	if (TargetASC->HasMatchingGameplayTag(CGFGameplayTags::State_Invulnerable) || (Owner && !Owner->CanBeDamaged()))
-	{
-		return ECGFDamageResult::Rejected_Invulnerable;
+		return HitCheck;
 	}
 
 	// Faction check: only when the instigator is itself a combatant. Hazards (no instigator or
@@ -158,10 +154,12 @@ ECGFDamageResult UVCCombatComponent::ApplyDamage(const FCGFDamageContext& Contex
 		}
 	}
 
-	if (ICGFDamageableInterface::Execute_IsImmuneToDamage(this, Context))
+	if (bImmune)
 	{
-		return ECGFDamageResult::Rejected_ByTarget;
+		return HitCheck;
 	}
+
+	UAbilitySystemComponent* TargetASC = GetAbilitySystemComponent(); // CanBeHit found it
 
 	// A guard takes its share of a hit from the front and spends stamina for it (D94); the hit goes on with what is left.
 	FCGFDamageContext Landed = Context;
@@ -232,6 +230,86 @@ ECGFDamageResult UVCCombatComponent::ApplyDamage(const FCGFDamageContext& Contex
 	return ECGFDamageResult::Applied;
 }
 
+ECGFDamageResult UVCCombatComponent::CanBeHit(const FCGFDamageContext& Context) const
+{
+	if (!HasAuthority())
+	{
+		return ECGFDamageResult::Rejected_NotAuthority;
+	}
+	if (bIsDead)
+	{
+		return ECGFDamageResult::Rejected_Dead;
+	}
+	const UAbilitySystemComponent* TargetASC = GetAbilitySystemComponent();
+	if (!TargetASC)
+	{
+		return ECGFDamageResult::Rejected_NoAbilitySystem;
+	}
+	// The engine's damage switch (AActor::bCanBeDamaged: the God cheat, the voxel streaming benchmark's
+	// flown pawn) counts as invulnerable too.
+	const AActor* Owner = GetOwner();
+	if (TargetASC->HasMatchingGameplayTag(CGFGameplayTags::State_Invulnerable) || (Owner && !Owner->CanBeDamaged()))
+	{
+		return ECGFDamageResult::Rejected_Invulnerable;
+	}
+	if (ICGFDamageableInterface::Execute_IsImmuneToDamage(this, Context))
+	{
+		return ECGFDamageResult::Rejected_ByTarget;
+	}
+	return ECGFDamageResult::Applied;
+}
+
+FCGFStrikeResult UVCCombatComponent::ReceiveStrike_Implementation(const FCGFStrike& Strike)
+{
+	FCGFStrikeResult Result;
+
+	// The checks that say the target cannot be hit at all: refused, nothing else happens.
+	Result.Damage = CanBeHit(Strike.Damage);
+	if (Result.Damage != ECGFDamageResult::Applied)
+	{
+		return Result;
+	}
+
+	// A push that is not finite is no push; an enormous one is cut to the most a strike launches.
+	const FVector Push = Strike.HasPush() ? Strike.PushVelocity.GetClampedToMaxSize(MaxStrikePushSpeed) : FVector::ZeroVector;
+
+	// The hurt, through the damage pipeline unchanged (the guard takes its share there). A death inside it keeps the push
+	// for the ragdoll (EnterDead reads PendingStrikePush).
+	if (Strike.Damage.HasDamage())
+	{
+		PendingStrikePush = Push;
+		Result.Damage = ApplyDamage(Strike.Damage);
+		PendingStrikePush = FVector::ZeroVector;
+		// A friendly refusal is not hurt and still pushed; anything else that refused the hurt ends the strike.
+		if (Result.Damage != ECGFDamageResult::Applied && Result.Damage != ECGFDamageResult::Rejected_Friendly)
+		{
+			return Result;
+		}
+	}
+
+	// Out of health: dead or downed as for any hit, no push (a ragdoll took it with the death).
+	if (bIsDead || bIsDowned)
+	{
+		return Result;
+	}
+
+	Result.bPushed = LaunchOwner(Push);
+	return Result;
+}
+
+bool UVCCombatComponent::LaunchOwner(const FVector& Push)
+{
+	ACharacter* Character = Cast<ACharacter>(GetOwner());
+	const UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
+	// A movement mode of none (seated, dead) takes no launch: the movement component would drop it anyway.
+	if (Push.IsNearlyZero() || !Movement || Movement->MovementMode == MOVE_None)
+	{
+		return false;
+	}
+	Character->LaunchCharacter(Push, /*bXYOverride=*/true, /*bZOverride=*/true);
+	return true;
+}
+
 void UVCCombatComponent::Kill(const FCGFDamageContext& Context)
 {
 	if (!HasAuthority() || bIsDead)
@@ -282,6 +360,7 @@ bool UVCCombatComponent::Revive(float HealthFraction)
 
 	bIsDead = false;
 	bIsDowned = false;
+	DeathPush = FVector::ZeroVector;
 
 	if (bChanged)
 	{
@@ -367,6 +446,9 @@ void UVCCombatComponent::EnterDead()
 	}
 
 	bIsDowned = false;
+	// The push of the strike that killed (zero for any other death), set before the flag: both go in one update, so a
+	// client's OnRep_IsDead finds it when it starts the ragdoll.
+	DeathPush = PendingStrikePush;
 	bIsDead = true;
 
 	if (UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
