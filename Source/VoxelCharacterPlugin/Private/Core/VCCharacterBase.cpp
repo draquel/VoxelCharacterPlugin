@@ -1493,6 +1493,8 @@ void AVCCharacterBase::Incapacitate()
 	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
 	{
 		Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		// A vehicle's body is a physics body: it drives over a downed or dead player (the engine's channel; no vehicle type is named).
+		Capsule->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
 	}
 	if (AController* OwningController = GetController())
 	{

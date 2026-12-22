@@ -385,6 +385,8 @@ void AVCNPCCharacterBase::HandleDied(const FCGFDamageContext& Context)
 	{
 		Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 		Capsule->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+		// A vehicle's body is a physics body: it drives over where somebody died (the engine's channel; no vehicle type is named).
+		Capsule->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
 	}
 	bool bRagdolled = false;
 	if (USkeletalMeshComponent* Body = GetMesh())
