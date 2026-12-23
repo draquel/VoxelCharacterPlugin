@@ -41,6 +41,11 @@
 #include "VCSeatTestSupport.h"
 #include <limits>
 
+#if WITH_EDITOR
+#include "Animation/AnimData/IAnimationDataController.h"
+#include "Animation/AnimSequence.h"
+#endif
+
 #if WITH_INTERACTION_PLUGIN
 #include "Components/InteractableComponent.h"
 #include "Components/InteractionComponent.h"
@@ -161,6 +166,15 @@ struct FVCStrikeTestAccess
 		Arrived.Side = Side;
 		Combat.KnockDown = Arrived;
 		Combat.OnRep_KnockDown(Previous);
+	}
+
+	/**
+	 * One move as the server runs a client's, with the acceleration the client's move carries: the movement component's
+	 * own path (MoveAutonomous), not the pawn's input.
+	 */
+	static void ClientMove(UVCMovementComponent& Movement, float DeltaSeconds, const FVector& Acceleration)
+	{
+		Movement.MoveAutonomous(Movement.GetWorld() ? Movement.GetWorld()->GetTimeSeconds() : 0.f, DeltaSeconds, 0, Acceleration);
 	}
 };
 
@@ -1052,6 +1066,67 @@ bool FVCStrike_Input::RunTest(const FString& Parameters)
 	return true;
 }
 
+// G551: the pawn's input is ignored while it lies (IsMoveInputIgnored), but that is read where the input is, on the
+// player's machine; the server simulated whatever acceleration a client's move carried. The movement takes none while
+// its owner is down, on the server as on the client that learns it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_DownIgnoresMoves, "VoxelCharacter.Strike.DownIgnoresMoves", VC_STRIKE_FLAGS)
+bool FVCStrike_DownIgnoresMoves::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeDownIgnoresMovesWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	AVCCharacterBase* Player = VCSeatTests::SpawnPlayer(W.World, FVector(0.0, 0.0, 150.0));
+	AVCCharacterBase* Learner = VCSeatTests::SpawnPlayer(W.World, FVector(0.0, 3000.0, 150.0));
+	UVCMovementComponent* PlayerMove = Player ? Cast<UVCMovementComponent>(Player->GetCharacterMovement()) : nullptr;
+	UVCMovementComponent* LearnerMove = Learner ? Cast<UVCMovementComponent>(Learner->GetCharacterMovement()) : nullptr;
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !TestNotNull(TEXT("The player's movement"), PlayerMove)
+		|| !TestNotNull(TEXT("The second player's movement"), LearnerMove))
+	{
+		return false;
+	}
+	Player->ActionMontages->ActionAnimSets = { MakeDownSet() };
+	Learner->ActionMontages->ActionAnimSets = { MakeDownSet() };
+	Step(W.World, 30);
+	TestEqual(TEXT("The player stands on the floor"), ModeOf(Player), static_cast<int32>(MOVE_Walking));
+	TestEqual(TEXT("The second player too"), ModeOf(Learner), static_cast<int32>(MOVE_Walking));
+
+	// Half a second of a client's moves at full acceleration along +X: the level speed the movement gains from them.
+	const auto SpeedFromMoves = [](UVCMovementComponent* Move)
+	{
+		Move->StopMovementImmediately();
+		const FVector Acceleration(Move->GetMaxAcceleration(), 0.0, 0.0);
+		for (int32 Index = 0; Index < 30; ++Index)
+		{
+			FVCStrikeTestAccess::ClientMove(*Move, Dt, Acceleration);
+		}
+		return FVector(Move->Velocity.X, Move->Velocity.Y, 0.0).Size();
+	};
+
+	// Knocked down on the server, with no push: it lies where it stood, on the ground.
+	TestTrue(TEXT("Down"), UCGFCombatStatics::StrikeActor(Player, DownStrike(Attacker, 0.f, FVector::ZeroVector)).bKnockedDown);
+	TestEqual(TEXT("Down on the ground"), ModeOf(Player), static_cast<int32>(MOVE_Walking));
+	const double DownSpeed = SpeedFromMoves(PlayerMove);
+	TestTrue(*FString::Printf(TEXT("Down: a client's moves with acceleration give no speed along the ground (%.1f cm/s)"), DownSpeed), DownSpeed < 1.0);
+
+	Player->CombatComponent->EndKnockDown();
+	const double UpSpeed = SpeedFromMoves(PlayerMove);
+	TestTrue(*FString::Printf(TEXT("Up: the same moves move it (%.1f cm/s)"), UpSpeed), UpSpeed > 100.0);
+
+	// A client's own copy learns the knock-down by replication: its moves (the prediction and their replays) take none too.
+	FVCStrikeTestAccess::Receive(*Learner->CombatComponent, true, EVCHitDirection::Front);
+	const double LearnedSpeed = SpeedFromMoves(LearnerMove);
+	TestTrue(*FString::Printf(TEXT("Learned down: its moves give no speed (%.1f cm/s)"), LearnedSpeed), LearnedSpeed < 1.0);
+	FVCKnockDown WasDown;
+	WasDown.bDown = true;
+	FVCStrikeTestAccess::Receive(*Learner->CombatComponent, false, EVCHitDirection::Front, WasDown);
+	const double LearnedUpSpeed = SpeedFromMoves(LearnerMove);
+	TestTrue(*FString::Printf(TEXT("Learned up: they move it (%.1f cm/s)"), LearnedUpSpeed), LearnedUpSpeed > 100.0);
+	AddInfo(FString::Printf(TEXT("Level speed from half a second of moves: down %.1f, up %.1f; learned down %.1f, learned up %.1f cm/s"), DownSpeed, UpSpeed,
+		LearnedSpeed, LearnedUpSpeed));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_NPCHolds, "VoxelCharacter.Strike.NPCHolds", VC_STRIKE_FLAGS)
 bool FVCStrike_NPCHolds::RunTest(const FString& Parameters)
 {
@@ -1505,6 +1580,41 @@ namespace VCStrikeFlightHelpers
 		return Set;
 	}
 
+#if WITH_EDITOR
+	/**
+	 * A montage of the skeletal cube's skeleton whose one animation has root motion on and stands still: what an attack
+	 * with root motion is to the movement (it takes the montage's root motion and replaces the velocity along the ground
+	 * with it), with no motion of its own. Built through the animation's data controller, so the editor only.
+	 * @param Seconds Its length
+	 * @return The montage; null when the skeletal cube cannot be loaded
+	 */
+	UAnimMontage* MakeRootMotionMontage(float Seconds)
+	{
+		USkeletalMesh* Cube = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+		if (!Cube || !Cube->GetSkeleton())
+		{
+			return nullptr;
+		}
+		UAnimSequence* Sequence = NewObject<UAnimSequence>(GetTransientPackage());
+		Sequence->SetSkeleton(Cube->GetSkeleton());
+		const FFrameRate Rate(30, 1);
+		IAnimationDataController& Controller = Sequence->GetController();
+		Controller.OpenBracket(FText::FromString(TEXT("A root motion test animation")), false);
+		Controller.InitializeModel();
+		Controller.SetFrameRate(Rate, false);
+		Controller.SetNumberOfFrames(FFrameNumber(FMath::Max(FMath::RoundToInt32(Seconds * 30.f), 1)), false);
+		Controller.CloseBracket(false);
+		Sequence->bEnableRootMotion = true;
+		Sequence->WaitOnExistingCompression();
+		UAnimMontage* Montage = UAnimMontage::CreateSlotAnimationAsDynamicMontage(Sequence, TEXT("DefaultSlot"), /*BlendInTime=*/0.f, /*BlendOutTime=*/0.f);
+		if (Montage)
+		{
+			Montage->bEnableAutoBlendOut = false;
+		}
+		return Montage;
+	}
+#endif
+
 	/** Turns the world's wind drift off on a character, so its air velocity is the push's and gravity's alone. */
 	void NoWind(ACharacter* Character)
 	{
@@ -1591,6 +1701,54 @@ bool FVCStrike_PushNoFlinch::RunTest(const FString& Parameters)
 	TestTrue(TEXT("the hit reaction"), Hit->ActionMontages->GetLastAction() == EVCAnimAction::HitReact);
 	return true;
 }
+
+#if WITH_EDITOR
+// The final review's Important 2: a montage with root motion already playing on a standing character with no input
+// (an attack) was taken at the move that took a strike's launch, decided while the pawn still walked, and the engine then
+// replaced the launch's velocity along the ground with the montage's root motion. A waiting launch counts as a fall there.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_PushOverRootMotion, "VoxelCharacter.Strike.PushOverRootMotion", VC_STRIKE_FLAGS)
+bool FVCStrike_PushOverRootMotion::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeFlightHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikePushOverRootMotionWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	AVCNPCCharacterBase* Pushed = SpawnCombatant(W.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(0.0, 0.0, 150.0));
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !Pushed) { AddError(TEXT("Spawn failed")); return false; }
+	UAnimInstance* Anim = GiveBody(Pushed);
+	UAnimMontage* Attack = MakeRootMotionMontage(3.f);
+	if (!TestNotNull(TEXT("The body's anim instance"), Anim) || !TestNotNull(TEXT("A montage with root motion"), Attack))
+	{
+		return false;
+	}
+	NoWind(Pushed);
+	Step(W.World, 30);
+	TestEqual(TEXT("On the floor before"), ModeOf(Pushed), static_cast<int32>(MOVE_Walking));
+
+	// The attack plays, standing, with no input: the movement takes its root motion (the case this guards).
+	TestTrue(TEXT("The montage has root motion"), Attack->HasRootMotion());
+	TestTrue(TEXT("It plays"), Anim->Montage_Play(Attack) > 0.f);
+	Step(W.World, 2);
+	TestTrue(TEXT("The movement takes its root motion"), Pushed->IsPlayingRootMotion());
+
+	// A car's strike under the knock-down's mark, with a level part: hurt and pushed, not down.
+	const FVector Push(610.0, 610.0, 214.0);
+	const FCGFStrikeResult Result = UCGFCombatStatics::StrikeActor(Pushed, MakeStrike(Attacker, 10.f, Push));
+	TestTrue(TEXT("Pushed"), Result.bPushed);
+	TestFalse(TEXT("Not knocked down"), Result.bKnockedDown);
+	Step(W.World, 1);
+	const UCharacterMovementComponent* Move = Pushed->GetCharacterMovement();
+	const FVector Level(Move->Velocity.X, Move->Velocity.Y, 0.0);
+	TestTrue(TEXT("The move took the launch"), Move->IsFalling() && Move->PendingLaunchVelocity.IsNearlyZero());
+	TestTrue(*FString::Printf(TEXT("After the move that took the launch the speed along the ground is the push's (%s, the push %s)"), *Level.ToCompactString(),
+		*FVector(Push.X, Push.Y, 0.0).ToCompactString()), Level.Equals(FVector(Push.X, Push.Y, 0.0), 1.0));
+	Step(W.World, 5);
+	const FVector LaterLevel(Move->Velocity.X, Move->Velocity.Y, 0.0);
+	TestTrue(*FString::Printf(TEXT("and five frames later still (%s)"), *LaterLevel.ToCompactString()), LaterLevel.Equals(FVector(Push.X, Push.Y, 0.0), 1.0));
+	AddInfo(FString::Printf(TEXT("Velocity along the ground after the launch's move %s, five frames later %s cm/s"), *Level.ToCompactString(), *LaterLevel.ToCompactString()));
+	return true;
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_FlightUnbraked, "VoxelCharacter.Strike.FlightUnbraked", VC_STRIKE_FLAGS)
 bool FVCStrike_FlightUnbraked::RunTest(const FString& Parameters)

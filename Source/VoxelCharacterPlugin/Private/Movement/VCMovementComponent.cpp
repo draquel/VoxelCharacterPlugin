@@ -892,7 +892,10 @@ void UVCMovementComponent::ApplyMontageRootMotionMode(bool bWantsToMove)
 	}
 	// A dodge or a roll carries the capsule with input too (D168); the rest only standing (D106); none in a fall, whose
 	// velocity a montage's root motion would replace across local up (D169: an air attack leaves the fall as it was).
-	const ERootMotionMode::Type Mode = ShouldTakeMontageRootMotion(bMontageRootMotionOnlyStanding, bWantsToMove, IsPlayingCapsuleMontage(), IsFalling())
+	// A launch waiting is a fall already: this move takes it before the root motion, and a montage playing (an attack)
+	// would otherwise replace the launch's velocity along the ground with its own in the same move (G552).
+	const bool bFalling = IsFalling() || !PendingLaunchVelocity.IsNearlyZero();
+	const ERootMotionMode::Type Mode = ShouldTakeMontageRootMotion(bMontageRootMotionOnlyStanding, bWantsToMove, IsPlayingCapsuleMontage(), bFalling)
 		? ERootMotionMode::RootMotionFromMontagesOnly : ERootMotionMode::IgnoreRootMotion;
 	if (AnimInstance->RootMotionMode != Mode)
 	{
@@ -1050,6 +1053,18 @@ void UVCMovementComponent::MarkStrikeLaunch(const FVector& LaunchVelocity)
 {
 	bStrikeLaunchPending = !LaunchVelocity.IsNearlyZero();
 	StrikeLaunchVelocity = LaunchVelocity;
+}
+
+FVector UVCMovementComponent::ConstrainInputAcceleration(const FVector& InputAcceleration) const
+{
+	// Every move's acceleration passes here on every machine: the owner's own move, the server's simulation of a client's
+	// move and the forced update, a correction's replay. Held, a move takes none, so the server does not walk a pawn
+	// on what a client sends while it lies and the owner predicts the same (G551, D-CR16).
+	if (bMoveInputLocked)
+	{
+		return FVector::ZeroVector;
+	}
+	return Super::ConstrainInputAcceleration(InputAcceleration);
 }
 
 bool UVCMovementComponent::HandlePendingLaunch()

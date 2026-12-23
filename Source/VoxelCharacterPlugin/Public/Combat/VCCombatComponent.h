@@ -307,6 +307,12 @@ protected:
 	void HandleKnockDownTimer();
 
 	/**
+	 * Every machine, at each change of the knock-down: the owner's movement takes no input while it is down
+	 * (UVCMovementComponent::SetMoveInputLocked, G551), on the server as on a client that learns it by replication.
+	 */
+	void ApplyKnockDownToMovement() const;
+
+	/**
 	 * The side a strike came from for this combatant: the source placed against the push, else the strike's causer,
 	 * instigator or hit location; Front with none.
 	 * @param Strike The strike

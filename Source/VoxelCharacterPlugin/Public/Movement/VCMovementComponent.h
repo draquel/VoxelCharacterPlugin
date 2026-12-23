@@ -261,6 +261,8 @@ class VOXELCHARACTERPLUGIN_API UVCMovementComponent : public UCharacterMovementC
 {
 	GENERATED_BODY()
 
+	friend struct FVCStrikeTestAccess; // the strike tests run a move as the server runs a client's (MoveAutonomous)
+
 public:
 	UVCMovementComponent();
 
@@ -668,6 +670,19 @@ public:
 
 	/** On the server: IsInStrikeFlight at the move the pending correction is for, which the correction carries. */
 	bool GetCorrectionStrikeFlight() const { return bCorrectionStrikeFlight; }
+
+	/**
+	 * Holds the movement's input off, or lets it go (vehicle P5c, G551): while held, every move takes no input
+	 * acceleration (ConstrainInputAcceleration), on the server's simulation of a client's moves as on the owner's own and
+	 * its replays, so the two agree and a client cannot walk away by what its moves carry. A launch, a push, gravity and
+	 * root motion still move the pawn. Set by whoever owns the reason on every machine (the combat component while its
+	 * owner is knocked down, from the replicated state on a client).
+	 * @param bLocked True to hold the input off
+	 */
+	void SetMoveInputLocked(bool bLocked) { bMoveInputLocked = bLocked; }
+
+	/** @return Whether the movement's input is held off (SetMoveInputLocked) */
+	bool IsMoveInputLocked() const { return bMoveInputLocked; }
 
 	/**
 	 * The engine's handling of the server's response, then, for a correction, the swim's entry multiplier it carries
@@ -1359,6 +1374,16 @@ protected:
 
 	/** On the server: bStrikeFlight at the move the pending correction is for (ServerMoveHandleClientError). */
 	bool bCorrectionStrikeFlight = false;
+
+	/** The movement's input is held off (SetMoveInputLocked): a move takes no input acceleration. */
+	bool bMoveInputLocked = false;
+
+	/**
+	 * The engine's constraint on a move's input acceleration, or none while the input is held off (SetMoveInputLocked).
+	 * @param InputAcceleration The move's input acceleration
+	 * @return The acceleration the move takes
+	 */
+	virtual FVector ConstrainInputAcceleration(const FVector& InputAcceleration) const override;
 
 	/**
 	 * The engine's taking of a pending launch; a strike's launch (MarkStrikeLaunch, the same velocity still waiting) begins

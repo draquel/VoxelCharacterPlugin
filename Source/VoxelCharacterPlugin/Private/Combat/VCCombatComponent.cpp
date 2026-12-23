@@ -641,6 +641,7 @@ void UVCCombatComponent::EnterKnockDown(EVCHitDirection Side, float Seconds, AAc
 	KnockDown.bDown = true;
 	KnockDown.Side = Side;
 	bGettingUp = false;
+	ApplyKnockDownToMovement();
 
 	if (UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
 	{
@@ -716,6 +717,7 @@ void UVCCombatComponent::EndKnockDown()
 	}
 	bGettingUp = false;
 	KnockDown.bDown = false;
+	ApplyKnockDownToMovement();
 	if (UAbilitySystemComponent* ASC = GetAbilitySystemComponent())
 	{
 		if (ASC->HasMatchingGameplayTag(CGFGameplayTags::State_KnockedDown))
@@ -729,9 +731,21 @@ void UVCCombatComponent::EndKnockDown()
 
 void UVCCombatComponent::OnRep_KnockDown(const FVCKnockDown& Previous)
 {
+	// The movement's hold first, whatever changed and whoever listens: a value that arrives before play began reaches
+	// no listener, and the owner's moves from here must take no input as the server's simulation of them does.
+	ApplyKnockDownToMovement();
 	// Only a change of the flag: a side that changed alone (it cannot while down) shows nothing new.
 	if (Previous.bDown != KnockDown.bDown)
 	{
 		OnKnockDownChanged.Broadcast(KnockDown.bDown, KnockDown.Side);
+	}
+}
+
+void UVCCombatComponent::ApplyKnockDownToMovement() const
+{
+	const ACharacter* Character = Cast<ACharacter>(GetOwner());
+	if (UVCMovementComponent* Movement = Character ? Cast<UVCMovementComponent>(Character->GetCharacterMovement()) : nullptr)
+	{
+		Movement->SetMoveInputLocked(KnockDown.bDown);
 	}
 }
