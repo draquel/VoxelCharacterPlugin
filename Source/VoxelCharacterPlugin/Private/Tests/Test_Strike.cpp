@@ -1561,7 +1561,7 @@ bool FVCStrike_PushWakesSlowMovement::RunTest(const FString& Parameters)
 }
 
 // ---------------------------------------------------------------------------
-// A strike that pushes plays no flinch (P5c-M, G545), and a strike's flight is not braked by the movement (vehicle P5c,
+// A strike that pushes plays no flinch (D342, G545), and a strike's flight is not braked by the movement (vehicle P5c,
 // the gate's correctness round): the same push carries an NPC (air braking 3/s) and a player (0) as far.
 // ---------------------------------------------------------------------------
 namespace VCStrikeFlightHelpers

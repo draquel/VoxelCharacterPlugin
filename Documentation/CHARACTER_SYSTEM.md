@@ -487,22 +487,22 @@ A **strike** is a hit that hurts, pushes and knocks down: what a car does to a c
 CommonGameFramework carries it (`FCGFStrike`, `ICGFDamageableInterface::ReceiveStrike`,
 `UCGFCombatStatics::StrikeActor`; `COMMON_TYPES.md`); `UVCCombatComponent` answers it, so players, NPCs and animals
 share one path. The design is the parent's `docs/superpowers/specs/2026-12-22-vehicle-p5c-weapon-design.md` (D328: the
-victims only; D329: a survivor lies by animation, not as a ragdoll); its provisional decisions P5c-A to P5c-Q are in
-the parent's `Documentation/FINDINGS.md`.
+victims only; D329: a survivor lies by animation, not as a ragdoll); its other decisions, D330 to D346 (the labels
+P5c-A to P5c-Q in the design, in order), are in the parent's `Documentation/FINDINGS.md`.
 
 **The order** (`ReceiveStrike_Implementation`, server only):
 
-1. Knocked down already, its get-up included: `Rejected_Down`, nothing else (P5c-E). Plain damage still lands on a
+1. Knocked down already, its get-up included: `Rejected_Down`, nothing else (D334). Plain damage still lands on a
    character that is down (a sword, an arrow, a fall); only strikes are refused.
 2. The checks that say the target cannot be hit at all, one function (`CanBeHit`): no authority, dead, no ability
    system, invulnerable (the tag, or the engine's damage switch off), immune (`IsImmuneToDamage`), in that order. A
    refusal ends the strike. `ApplyDamage` calls the same function first and keeps its old order of results: a
    friendly hit on an immune target still answers `Rejected_Friendly` there, while a strike on it is refused whatever
    the faction.
-3. The push: a push that is not finite is none; a larger one than `MaxStrikePushSpeed` (3000 cm/s, P5c-K) is cut to
+3. The push: a push that is not finite is none; a larger one than `MaxStrikePushSpeed` (3000 cm/s, D340) is cut to
    it. A vehicle's rules cap their push at 12 m/s, so the character's cap only catches a bad caller.
 4. The hurt, when the strike has damage: through `ApplyDamage` unchanged (the guard, the defence, the events). A
-   friendly refusal is not hurt and goes on to the push and the knock-down (P5c-C); any other refusal there (a
+   friendly refusal is not hurt and goes on to the push and the knock-down (D332); any other refusal there (a
    misconfigured effect, logged as an error) ends the strike with no push.
 5. Out of health after the hurt: dead or downed as for any hit, no push and no knock-down; a body that ragdolls takes
    the push with its death (below).
@@ -513,7 +513,7 @@ the parent's `Documentation/FINDINGS.md`.
    a get-up (`UVCActionMontageComponent::CanKnockDown`). An animal's sets have neither: it is hurt and thrown and stays
    on its feet.
 
-**No hit reaction for a pushed strike** (P5c-M). While a strike that pushes applies its damage
+**No hit reaction for a pushed strike** (D342). While a strike that pushes applies its damage
 (`UVCCombatComponent::IsTakingStrikePush`), `UVCActionMontageComponent::HandleDamaged` plays nothing: the push and,
 from the knock-down's mark, the fall are the reaction. A dedicated server plays a montage with root motion itself, and
 root motion in the air keeps the vertical velocity and replaces the velocity along the ground with its own step: a
@@ -530,9 +530,9 @@ at any speed. `UVCMovementComponent::ApplyMontageRootMotionMode` now counts a la
 that takes a launch ignores the montage's root motion as every move in the air does (D169).
 `VoxelCharacter.Strike.PushOverRootMotion` (a montage with root motion and no travel, built in the test; the editor
 only): after the move that took a push of (610, 610, 214) cm/s its velocity along the ground was 0 before the fix and
-the push's after it. P5c-M stays as the look it gives.
+the push's after it. D342 stays as the look it gives.
 
-**The flight is not braked** (a ruling of the work, P5c-N). `LaunchOwner` marks its launch on the movement
+**The flight is not braked** (a ruling of the work, D343). `LaunchOwner` marks its launch on the movement
 (`UVCMovementComponent::MarkStrikeLaunch`); the movement's taking of that same launch begins a strike's flight
 (`IsInStrikeFlight`), and while it lasts and the pawn falls the movement's own braking is skipped
 (`ApplyVelocityBraking`). An NPC brakes in the air by its braking friction times its factor (3 a second) and a
@@ -604,7 +604,7 @@ get-up starts from it. The falls last 1.4 s, the get-up 2.0 s; the throw is the 
 script's hold rule is the knock-down's alone: a death's montage does not hold its last pose today, which P5c leaves
 as it was (G543, open). A creature's set has neither montage.
 
-**What each machine sees** (P5c-L). The fall goes to everyone as the action montages' unreliable send, played from its
+**What each machine sees** (D341). The fall goes to everyone as the action montages' unreliable send, played from its
 start (`Multicast_PlayAction`; a dedicated server skips it), and as the replicated state: its change to down shows the
 lying pose from the fall's end where no fall plays (a machine that learned late: relevancy, a join, a lost send), and
 its change back to up lets the pose go everywhere. A machine that first sees a character while it is down runs the
@@ -621,11 +621,11 @@ pose to take yet; a machine that has the server's corpse pose takes the pose and
 zero; `Revive` and the server's `InitializeWithAbilitySystem` clear it. Killed at 80 km/h, a body slides 7 to 38 m and
 the three machines of the gate do not agree on where it rests: an NPC's ragdoll is each machine's own (G546).
 
-**The dead and the downed do not stop a car** (P5c-H): `AVCCharacterBase::Incapacitate` and the NPC's `HandleDied`
+**The dead and the downed do not stop a car** (D337): `AVCCharacterBase::Incapacitate` and the NPC's `HandleDied`
 make the capsule ignore `ECC_PhysicsBody` (the engine's channel; no vehicle type is named), as it ignores pawns,
 whatever the vehicle's rules say. The body is thrown away from its capsule, which stays where the character died.
 
-**The attack power tag** (P5c-G). A hit whose context carries `Damage.Trait.NoAttackPower` is hurt by its damage less
+**The attack power tag** (D336). A hit whose context carries `Damage.Trait.NoAttackPower` is hurt by its damage less
 the target's defence, without the instigator's attack power (`UVCDamageExecution`); a vehicle's strike carries it, so a
 driver with a sword in hand hits no harder with the car.
 
@@ -2098,7 +2098,7 @@ minimap's refill rule (G64): `MAP_UI_WIDGETS.md`.
 | A dropped item's place at the water's surface | Server (`AWorldItem::SnapToGround`, the water through `UVCWaterSurfaceBridge`) | The item's `Rest` (location, rotation, up, floating); each machine with a view draws the bob about it |
 | A dead body's float | Each machine, on its own ragdoll (`FVCRagdollBuoyancy`), the dedicated server included | Not replicated: the water is the same on every machine, and the pull toward the column the body met the water in keeps the copies together; a player's corpse then takes the server's frozen pose (next row) |
 | A player's corpse's resting place | Server (its ragdoll, frozen when it settles) | `CorpsePose` on the body: each physics body's world transform, sent once; a client puts its copy there and freezes it (G204). A client's ragdoll before then waits for its terrain's collision under the body. An NPC's ten-second body is each machine's own |
-| A strike: the hurt, the push, the knock-down and its seconds | Server (`UVCCombatComponent::ReceiveStrike`) | The hurt as any damage; the push through the movement (the server's launch, the owner's correction with the flight's bit, the others' replicated movement); `KnockDown` (the flag and the side) and `State.KnockedDown`; the fall and the get-up as unreliable action montages, the lying pose from the state where no fall played (P5c-L) |
+| A strike: the hurt, the push, the knock-down and its seconds | Server (`UVCCombatComponent::ReceiveStrike`) | The hurt as any damage; the push through the movement (the server's launch, the owner's correction with the flight's bit, the others' replicated movement); `KnockDown` (the flag and the side) and `State.KnockedDown`; the fall and the get-up as unreliable action montages, the lying pose from the state where no fall played (D341) |
 | A killing strike's throw | Server (`DeathPush`, set before the dead flag) | Replicated; each machine starts its own ragdoll with it, so a body killed at 80 km/h rests in a different place on each (G546) |
 | Camera, input, edit mode, debug flight | Local | Not replicated |
 

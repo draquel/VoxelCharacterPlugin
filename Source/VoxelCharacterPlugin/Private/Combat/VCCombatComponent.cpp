@@ -294,7 +294,7 @@ FCGFStrikeResult UVCCombatComponent::ReceiveStrike_Implementation(const FCGFStri
 {
 	FCGFStrikeResult Result;
 
-	// Knocked down already (its get-up included): refused, nothing else happens (P5c-E). Plain damage still lands.
+	// Knocked down already (its get-up included): refused, nothing else happens (D334). Plain damage still lands.
 	if (HasAuthority() && KnockDown.bDown)
 	{
 		Result.Damage = ECGFDamageResult::Rejected_Down;
