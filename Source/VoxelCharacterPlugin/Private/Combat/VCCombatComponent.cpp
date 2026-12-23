@@ -345,13 +345,23 @@ FCGFStrikeResult UVCCombatComponent::ReceiveStrike_Implementation(const FCGFStri
 bool UVCCombatComponent::LaunchOwner(const FVector& Push)
 {
 	ACharacter* Character = Cast<ACharacter>(GetOwner());
-	const UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
+	UCharacterMovementComponent* Movement = Character ? Character->GetCharacterMovement() : nullptr;
 	// A movement mode of none (seated, dead) or a component that is off takes no launch: the movement component would drop it.
 	if (Push.IsNearlyZero() || !Movement || Movement->MovementMode == MOVE_None || !Movement->IsActive())
 	{
 		return false;
 	}
 	Character->LaunchCharacter(Push, /*bXYOverride=*/true, /*bZOverride=*/true);
+	// The launch is taken at the movement's next tick. A movement ticked slowly (an NPC's brain slows a resting or far
+	// pawn's, G73 and G125) would keep it waiting up to its interval, the pawn standing where it was struck, and then take
+	// it with a step as long as the wait, in which the air's braking eats most of it. It ticks every frame from the next
+	// one, a frame long: turning its tick off and on again forgets when it last ticked. Whoever slowed it decides again.
+	if (Movement->GetComponentTickInterval() > 0.f)
+	{
+		Movement->SetComponentTickIntervalAndCooldown(0.f);
+		Movement->SetComponentTickEnabled(false);
+		Movement->SetComponentTickEnabled(true);
+	}
 	// Pushed only if the movement took it: Launch drops it silently when the component has no valid data.
 	return Movement->PendingLaunchVelocity.Equals(Push, 0.01);
 }

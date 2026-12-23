@@ -348,7 +348,9 @@ protected:
 	bool HasAuthority() const;
 
 	/**
-	 * Authority: launch the owning character with a strike's push (ACharacter::LaunchCharacter, both overrides).
+	 * Authority: launch the owning character with a strike's push (ACharacter::LaunchCharacter, both overrides). A
+	 * movement that ticks slowly (an NPC brain's rest or far rate) is woken to tick every frame from the next one, a frame
+	 * long, so the launch is taken then and not at the end of the interval.
 	 * @param Push The push, finite and cut to MaxStrikePushSpeed already, cm/s.
 	 * @return True when launched: false for a zero push, an owner that is not a character, or a movement mode of none
 	 *         (seated, dead).

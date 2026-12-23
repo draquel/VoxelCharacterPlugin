@@ -1433,4 +1433,56 @@ bool FVCStrike_LearnsLateBeforeBeginPlay::RunTest(const FString& Parameters)
 	return true;
 }
 
+// A strike's push on an NPC whose brain has slowed its movement (resting: a tick every vc.AI.RestTickInterval, G125; or
+// far from every player, G73): the launch takes effect at the next frame's movement tick, a frame long, with or without
+// a knock-down. Before, the launch waited as a pending launch for the movement's next slow tick (up to half a second, the
+// pawn frozen where it stood while a car drove through it) and was then integrated over the whole wait, so the air's
+// braking ate most of it; a knocked-down NPC's brain never woke its movement at all.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_PushWakesSlowMovement, "VoxelCharacter.Strike.PushWakesSlowMovement", VC_STRIKE_FLAGS)
+bool FVCStrike_PushWakesSlowMovement::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeDownHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikePushWakesWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	AVCNPCCharacterBase* Downer = SpawnDowner(W.World, FVector(0.0, 0.0, 150.0));
+	AVCNPCCharacterBase* Stander = SpawnCombatant(W.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(0.0, 3000.0, 150.0));
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !Downer || !Stander) { AddError(TEXT("Spawn failed")); return false; }
+	TestTrue(TEXT("The NPC that goes down has its brain"), Cast<AVCNPCAIController>(Downer->GetController()) != nullptr);
+	TestTrue(TEXT("The NPC that stays up has its brain"), Cast<AVCNPCAIController>(Stander->GetController()) != nullptr);
+	// The world's wind drifts a pawn in the air (WindPushFactor of the weather's wind, along +Y here): off, so the
+	// velocity read is the push's and the air's braking only.
+	for (AVCNPCCharacterBase* NPC : { Downer, Stander })
+	{
+		if (UVCMovementComponent* VCMove = Cast<UVCMovementComponent>(NPC->GetCharacterMovement()))
+		{
+			VCMove->WindPushFactor = 0.f;
+		}
+	}
+	Step(W.World, 150); // 2.5 s: both stand at rest, the brain's rate decided at least twice
+
+	const FVector Push(600.0, -600.0, 200.0);
+	const struct { const TCHAR* What; AVCNPCCharacterBase* NPC; bool bDown; } Cases[] = { { TEXT("Knocked down"), Downer, true }, { TEXT("Not knocked down"), Stander, false } };
+	for (const auto& Case : Cases)
+	{
+		UCharacterMovementComponent* Move = Case.NPC->GetCharacterMovement();
+		TestTrue(*FString::Printf(TEXT("%s: before, its movement is slowed by the brain (a tick every %.2f s)"), Case.What, Move->GetComponentTickInterval()),
+			Move->GetComponentTickInterval() >= 0.4f);
+		FCGFStrike Strike = Case.bDown ? DownStrike(Attacker, 0.f, Push) : MakeStrike(Attacker, 0.f, Push);
+		const FCGFStrikeResult Result = UCGFCombatStatics::StrikeActor(Case.NPC, Strike);
+		TestTrue(*FString::Printf(TEXT("%s: pushed"), Case.What), Result.bPushed);
+		TestEqual(*FString::Printf(TEXT("%s: knocked down as asked"), Case.What), Result.bKnockedDown, Case.bDown);
+		// One tick of air braking (BrakingFriction times BrakingFrictionFactor of the horizontal speed a second).
+		const double Braked = 1.0 - Move->BrakingFriction * Move->BrakingFrictionFactor * Dt;
+		Step(W.World, 1);
+		TestTrue(*FString::Printf(TEXT("%s: the next frame's movement took the launch (still waiting: %s)"), Case.What, *Move->PendingLaunchVelocity.ToCompactString()),
+			Move->PendingLaunchVelocity.IsNearlyZero());
+		TestEqual(*FString::Printf(TEXT("%s: after one frame, X is the push's less a frame of air braking"), Case.What), Move->Velocity.X, Push.X * Braked, 6.0);
+		TestEqual(*FString::Printf(TEXT("%s: after one frame, Y is the push's less a frame of air braking"), Case.What), Move->Velocity.Y, Push.Y * Braked, 6.0);
+		Step(W.World, 1);
+		TestEqual(*FString::Printf(TEXT("%s: after two frames, Y is the push's less two frames of braking"), Case.What), Move->Velocity.Y, Push.Y * Braked * Braked, 6.0);
+	}
+	return true;
+}
+
 #endif // WITH_AUTOMATION_TESTS
