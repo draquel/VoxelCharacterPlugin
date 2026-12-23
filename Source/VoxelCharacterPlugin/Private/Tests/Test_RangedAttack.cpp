@@ -30,6 +30,8 @@
 #include "Subsystems/ItemDatabaseSubsystem.h"
 #include "Tags/CGFGameplayTags.h"
 #include "Testing/CGFTestGameInstance.h"
+#include "Interfaces/CGFSeatOccupantInterface.h"
+#include "VCSeatTestSupport.h"
 #include "Types/CGFEquipmentTypes.h"
 #include "Types/ItemInstanceFragments.h"
 #include "AbilitySystemComponent.h"
@@ -297,6 +299,64 @@ bool FVCRanged_OneArrowPerShot::RunTest(const FString& Parameters)
 		TestTrue(*FString::Printf(TEXT("A partial power (%.3f)"), Power), Power > 0.3f && Power < 1.f);
 		TestTrue(TEXT("and the speed with it"), FMath::IsNearlyEqual(Half->GetArrowMovement()->Velocity.Size(), 6000.0 * Power, 1.0));
 	}
+	return true;
+}
+
+// A draw held on the way into a seat looses nothing (D295): the draw ends on the owner and the server, no arrow flies.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCRanged_SeatedReleaseShootsNothing, "VoxelCharacter.Seat.DrawHeldOnEntering", VC_RANGED_FLAGS)
+bool FVCRanged_SeatedReleaseShootsNothing::RunTest(const FString& Parameters)
+{
+	using namespace VCRangedTestHelpers;
+	FRangedWorld W;
+	if (!TestNotNull(TEXT("The item database"), W.Database))
+	{
+		return false;
+	}
+	UItemDefinition* Bow = DefineBow(W);
+	UItemDefinition* Arrow = W.Define(TEXT("RangedTestArrow"), 50, FGameplayTagContainer(VCRangedTestHelpers::AmmoTag()));
+	const FVector At(0.0, 0.0, 1000.0);
+	AVCCharacterBase* Player = VCSeatTests::SpawnPlayer(W.World, At);
+	UEquipmentManagerComponent* Equipment = Player ? Player->FindComponentByClass<UEquipmentManagerComponent>() : nullptr;
+	UInventoryComponent* Bag = Player ? Player->FindComponentByClass<UInventoryComponent>() : nullptr;
+	UAbilitySystemComponent* ASC = Player ? Player->GetAbilitySystemComponent() : nullptr;
+	if (!TestNotNull(TEXT("A player with equipment"), Equipment) || !TestNotNull(TEXT("a bag"), Bag) || !TestNotNull(TEXT("and abilities"), ASC))
+	{
+		return false;
+	}
+	Player->GetCharacterMovement()->DisableMovement();
+	Equipment->TryEquipToSlot(W.Database->CreateItemInstance(Bow->GetPrimaryAssetId()), CGFGameplayTags::Equipment_Slot_MainHand);
+	Bag->TryAddItem(W.Database->CreateItemInstance(Arrow->GetPrimaryAssetId(), 3));
+	const FPrimaryAssetId ArrowId = Arrow->GetPrimaryAssetId();
+	const auto Ability = [ASC]() -> UVCRangedAttackAbility*
+	{
+		FGameplayAbilitySpec* Spec = ASC->FindAbilitySpecFromClass(UVCRangedAttackAbility::StaticClass());
+		return Spec ? Cast<UVCRangedAttackAbility>(Spec->GetPrimaryInstance()) : nullptr;
+	};
+
+	FVCSeatTestAccess::NockArrow(*Player);
+	Player->TryStartRangedAttack();
+	TestTrue(TEXT("The owner holds a draw"), FVCSeatTestAccess::HoldsDraw(*Player));
+	TestTrue(TEXT("and the server's ability is drawing"), Ability() && Ability()->IsDrawing());
+	TickFor(W.World, 1.f);
+
+	UVCTestSeat* Seat = VCSeatTests::SpawnSeat(W.World, At + FVector(500.0, 0.0, 0.0));
+	TestTrue(TEXT("The player takes a seat with the bow drawn"), Seat && ICGFSeatOccupantInterface::Execute_EnterSeat(Player, Seat));
+	TestFalse(TEXT("The owner's draw is over"), FVCSeatTestAccess::HoldsDraw(*Player));
+	TestFalse(TEXT("and the server's"), Ability() && Ability()->IsDrawing());
+	TestEqual(TEXT("No arrow flies from a seat"), CountArrows(W.World), 0);
+	TestEqual(TEXT("None left the bag"), Bag->GetItemCount(ArrowId), 3);
+	Player->TryStartRangedAttack();
+	TestFalse(TEXT("No new draw starts from the seat"), FVCSeatTestAccess::HoldsDraw(*Player) || (Ability() && Ability()->IsDrawing()));
+
+	// On foot again the bow shoots.
+	TestTrue(TEXT("The player leaves the seat"), ICGFSeatOccupantInterface::Execute_LeaveSeat(Player, FTransform(At)));
+	Player->GetCharacterMovement()->DisableMovement();
+	FVCSeatTestAccess::NockArrow(*Player);
+	Player->TryStartRangedAttack();
+	TestTrue(TEXT("On foot the draw starts"), FVCSeatTestAccess::HoldsDraw(*Player));
+	TickFor(W.World, 1.f);
+	Player->ReleaseRangedAttack();
+	TestEqual(TEXT("and one arrow flies"), CountArrows(W.World), 1);
 	return true;
 }
 

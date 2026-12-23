@@ -35,9 +35,13 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VoxelCharacter|Input|Actions")
 	TObjectPtr<UInputAction> IA_Jump;
 
-	/** Digital — E key / gamepad face button. */
+	/** Digital — E key / gamepad face button. Down uses the targeted point's first option; a hold option runs while it stays down. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VoxelCharacter|Input|Actions")
 	TObjectPtr<UInputAction> IA_Interact;
+
+	/** Digital — G key. The targeted point's alternate option (siphon at a fuel cap), as IA_Interact does its first. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VoxelCharacter|Input|Actions")
+	TObjectPtr<UInputAction> IA_InteractAlt;
 
 	/** Digital — LMB — attack / mine / use. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VoxelCharacter|Input|Actions")

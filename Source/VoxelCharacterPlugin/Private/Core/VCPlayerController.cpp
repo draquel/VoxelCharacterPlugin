@@ -49,6 +49,7 @@
 #if WITH_INTERACTION_PLUGIN
 #include "Subsystems/WorldItemPoolSubsystem.h"
 #include "Actors/WorldItem.h"
+#include "Components/InteractableComponent.h"
 #include "UI/InteractionPromptWidget.h"
 #endif
 
@@ -169,12 +170,25 @@ void AVCPlayerController::AcknowledgePossession(APawn* P)
 {
 	Super::AcknowledgePossession(P);
 	bLevelViewInGravity = true;
+
+	// The keys of a player joined to a server: OnPossess runs on the server only, so the owning machine adds the
+	// gameplay mapping context here, where it learns of its pawn. A context already there (a host's own player) stays
+	// as it is (G532).
+	if (P && IsLocalController() && InputConfig && InputConfig->IMC_Gameplay)
+	{
+		AddInputMappingContext(InputConfig->IMC_Gameplay, 0);
+	}
 }
 
 void AVCPlayerController::PawnLeavingGame()
 {
 	if (HasAuthority())
 	{
+		// A seated player leaves its seat as it goes, so the seat is free and the place kept is beside the car (D298).
+		if (AVCCharacterBase* Avatar = Cast<AVCCharacterBase>(GetPawn()))
+		{
+			Avatar->ForceLeaveSeat();
+		}
 		if (AVCPlayerState* PS = GetPlayerState<AVCPlayerState>())
 		{
 			PS->CaptureAvatarState();
@@ -189,6 +203,11 @@ void AVCPlayerController::OnUnPossess()
 	// avatar's items / transform / vitals on the player state for the save (feature 9).
 	if (HasAuthority())
 	{
+		// Out of a seat first: a pawn nobody controls does not stay in a car (D298).
+		if (AVCCharacterBase* Avatar = Cast<AVCCharacterBase>(GetPawn()))
+		{
+			Avatar->ForceLeaveSeat();
+		}
 		if (AVCPlayerState* PS = GetPlayerState<AVCPlayerState>())
 		{
 			PS->CaptureAvatarState();
@@ -255,6 +274,17 @@ void AVCPlayerController::SetUIInputMode(UUserWidget* FocusWidget)
 
 void AVCPlayerController::ToggleInventoryUI()
 {
+	// With a container open the key closes it, and does not open the plain inventory screen on top.
+	if (bContainerOpen)
+	{
+		CloseContainerUI(true);
+		return;
+	}
+	// A driver's hands are on the wheel (D295); shutting it always works.
+	if (!bInventoryOpen && !PawnMayDoSeated(EVCSeatAction::InventoryPanel))
+	{
+		return;
+	}
 	bInventoryOpen = !bInventoryOpen;
 
 	if (bInventoryOpen)
@@ -315,7 +345,7 @@ void AVCPlayerController::ResumeFromPauseMenu()
 		SetPause(false);
 		bPausedByMenu = false;
 	}
-	if (bInventoryOpen || bWorldMapOpen || bCraftingOpen || bCampsiteOpen)
+	if (bInventoryOpen || bWorldMapOpen || bCraftingOpen || bCampsiteOpen || bContainerOpen)
 	{
 		SetUIInputMode();
 	}
@@ -360,10 +390,17 @@ void AVCPlayerController::QuitFromPauseMenu()
 
 void AVCPlayerController::ToggleWorldMapUI()
 {
+	if (!bWorldMapOpen && !PawnMayDoSeated(EVCSeatAction::Map))
+	{
+		return;
+	}
 	bWorldMapOpen = !bWorldMapOpen;
 
 	if (bWorldMapOpen)
 	{
+		// One screen at a time: an open container gives way, and the server closes it.
+		CloseContainerUI(true);
+
 		// Lazy-create world map widget
 		if (!WorldMapWidget)
 		{
@@ -404,14 +441,46 @@ void AVCPlayerController::ToggleWorldMapUI()
 	UE_LOG(LogVoxelCharacter, Verbose, TEXT("ToggleWorldMapUI: %s"), bWorldMapOpen ? TEXT("Open") : TEXT("Closed"));
 }
 
-void AVCPlayerController::ShowInteractionPrompt(AActor* InteractableActor)
+void AVCPlayerController::ShowInteractionPrompt(UActorComponent* InteractionPoint)
 {
 #if WITH_INTERACTION_PLUGIN
 	if (UInteractionPromptWidget* Prompt = Cast<UInteractionPromptWidget>(InteractionPromptWidget))
 	{
-		Prompt->ShowPromptForActor(InteractableActor);
+		Prompt->ShowPromptForPoint(Cast<UInteractableComponent>(InteractionPoint));
 	}
 #endif
+}
+
+void AVCPlayerController::ShowSeatPrompt(const FText& Text)
+{
+#if WITH_INTERACTION_PLUGIN
+	if (UInteractionPromptWidget* Prompt = Cast<UInteractionPromptWidget>(InteractionPromptWidget))
+	{
+		Prompt->ShowPromptText(Text); // an empty text hides it
+	}
+#endif
+}
+
+void AVCPlayerController::CloseSeatRefusedPanels()
+{
+	if (bCraftingOpen && !PawnMayDoSeated(EVCSeatAction::Craft))
+	{
+		ToggleCraftingUI();
+	}
+	if (bInventoryOpen && !PawnMayDoSeated(EVCSeatAction::InventoryPanel))
+	{
+		ToggleInventoryUI();
+	}
+	if (bWorldMapOpen && !PawnMayDoSeated(EVCSeatAction::Map))
+	{
+		ToggleWorldMapUI();
+	}
+}
+
+bool AVCPlayerController::PawnMayDoSeated(EVCSeatAction Action) const
+{
+	const AVCCharacterBase* Ours = Cast<AVCCharacterBase>(GetPawn());
+	return !Ours || Ours->MayDoSeated(Action);
 }
 
 void AVCPlayerController::HideInteractionPrompt()
@@ -568,12 +637,18 @@ void AVCPlayerController::CreatePersistentWidgets()
 			ClassToUse = UInteractionPromptWidget::StaticClass();
 		}
 		InteractionPromptWidget = CreateWidget<UUserWidget>(this, ClassToUse);
-		if (InteractionPromptWidget)
+		if (UInteractionPromptWidget* Prompt = Cast<UInteractionPromptWidget>(InteractionPromptWidget))
+		{
+			// The prompt places itself: at the targeted interaction point, or here when the point is not on screen.
+			Prompt->FallbackAnchor = FVector2D(0.5, 0.7);
+			Prompt->AddToViewport(2);
+			// Starts collapsed (NativeConstruct sets Collapsed)
+		}
+		else if (InteractionPromptWidget)
 		{
 			InteractionPromptWidget->AddToViewport(2);
 			InteractionPromptWidget->SetAnchorsInViewport(FAnchors(0.5f, 0.7f, 0.5f, 0.7f));
 			InteractionPromptWidget->SetAlignmentInViewport(FVector2D(0.5f, 0.5f));
-			// Starts collapsed (NativeConstruct sets Collapsed)
 		}
 	}
 #endif
@@ -719,7 +794,15 @@ void AVCPlayerController::ShowInventoryPanels()
 		}
 		EquipmentPanelWidget = CreateWidget<UUserWidget>(this, ClassToUse);
 	}
-	if (EquipmentPanelWidget)
+	// A container's panel takes the equipment panel's place: worn items go through the inventory first.
+	if (EquipmentPanelWidget && bContainerOpen)
+	{
+		if (EquipmentPanelWidget->IsInViewport())
+		{
+			EquipmentPanelWidget->RemoveFromParent();
+		}
+	}
+	else if (EquipmentPanelWidget)
 	{
 		if (!EquipmentPanelWidget->IsInViewport())
 		{

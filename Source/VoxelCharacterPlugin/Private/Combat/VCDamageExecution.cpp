@@ -78,6 +78,13 @@ void UVCDamageExecution::Execute_Implementation(const FGameplayEffectCustomExecu
 		AttackPower = 0.f;
 	}
 
+	// A hurt that is not the attacker's own strength (a vehicle's, driven by whoever sits in it) says so by a tag:
+	// the base damage alone, less the defence.
+	if (Spec.GetDynamicAssetTags().HasTag(CGFGameplayTags::Damage_Trait_NoAttackPower))
+	{
+		AttackPower = 0.f;
+	}
+
 	const bool bPure = Spec.GetDynamicAssetTags().HasTag(CGFGameplayTags::Damage_Type_Pure);
 	const float Damage = ComputeDamage(BaseDamage, AttackPower, Defense, bPure);
 

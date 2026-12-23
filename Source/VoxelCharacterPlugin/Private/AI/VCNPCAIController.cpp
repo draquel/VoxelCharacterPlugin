@@ -9,6 +9,7 @@
 #include "Combat/VCCombatComponent.h"
 #include "Tags/CGFGameplayTags.h"
 #include "Interfaces/CGFLightBearerInterface.h"
+#include "Interfaces/CGFSeatOccupantInterface.h"
 #include "Utilities/CGFCombatStatics.h"
 #include "VoxelCharacterPlugin.h"
 
@@ -236,6 +237,11 @@ EVCNPCAIState AVCNPCAIController::DecideState(const FVCNPCAIDecisionInput& In, E
 	{
 		return EVCNPCAIState::Idle;
 	}
+	// Knocked down: it decides nothing new and keeps the state (and so the target) it had; it acts again once up.
+	if (In.bPawnKnockedDown)
+	{
+		return Current;
+	}
 
 	// A target we can see, or saw recently, keeps us engaged.
 	const bool bEngaged = In.bHasTarget && (In.bTargetVisible || In.SecondsSinceSeen <= InLoseSightSeconds);
@@ -395,6 +401,12 @@ void AVCNPCAIController::Tick(float DeltaSeconds)
 		PollPendingPath();
 	}
 
+	// Knocked down: no move and no attack until it is up (its state and its path wait for it).
+	if (const UVCCombatComponent* PawnCombat = MyPawn->FindComponentByClass<UVCCombatComponent>(); PawnCombat && PawnCombat->IsKnockedDown())
+	{
+		return;
+	}
+
 	switch (State)
 	{
 	case EVCNPCAIState::Patrol:
@@ -464,7 +476,7 @@ void AVCNPCAIController::Tick(float DeltaSeconds)
 	}
 
 	// After the state's work, so a route or a threat found this frame wakes the movement in the same frame (G125).
-	if (Now >= NextTickRateTime || IsMovementResting() != bMovementResting)
+	if (Now >= NextTickRateTime || IsMovementResting() != bMovementResting || IsMovementOnGround() != bMovementOnGround)
 	{
 		NextTickRateTime = Now + 1.0;
 		UpdateMovementTickRate();
@@ -487,7 +499,9 @@ void AVCNPCAIController::Think()
 
 	// Keep a remembered target while it is alive and not too far; otherwise look for a fresh one.
 	AActor* T = Target.Get();
-	if (T && (UCGFCombatStatics::IsActorDead(T) || FVector::Dist(T->GetActorLocation(), MyPawn->GetActorLocation()) > SightRadius * 1.5f))
+	// Somebody who took a seat is given up (D298): its own collision is off, and a car is no target yet.
+	const bool bSeated = T && T->Implements<UCGFSeatOccupantInterface>() && ICGFSeatOccupantInterface::Execute_IsSeated(T);
+	if (T && (bSeated || UCGFCombatStatics::IsActorDead(T) || FVector::Dist(T->GetActorLocation(), MyPawn->GetActorLocation()) > SightRadius * 1.5f))
 	{
 		T = nullptr;
 		Target.Reset();
@@ -516,6 +530,8 @@ void AVCNPCAIController::Think()
 	In.bAIEnabled = IsAIEnabled();
 	const AVCNPCCharacterBase* NPC = Cast<AVCNPCCharacterBase>(MyPawn);
 	In.bPawnDead = NPC ? NPC->IsDead() : UCGFCombatStatics::IsActorDead(MyPawn);
+	const UVCCombatComponent* PawnCombat = MyPawn->FindComponentByClass<UVCCombatComponent>();
+	In.bPawnKnockedDown = PawnCombat && PawnCombat->IsKnockedDown();
 	In.bHasRoute = PatrolRoute.Num() > 0;
 	In.bHasTarget = T != nullptr;
 	In.bTargetVisible = bVisible;
@@ -599,6 +615,10 @@ AActor* AVCNPCAIController::FindTarget() const
 		if (!UCGFCombatStatics::AreHostile(MyPawn, Other) || UCGFCombatStatics::IsActorDead(Other))
 		{
 			continue;
+		}
+		if (Other->Implements<UCGFSeatOccupantInterface>() && ICGFSeatOccupantInterface::Execute_IsSeated(Other))
+		{
+			continue; // seated: no target (Think)
 		}
 		const float Dist = FVector::Dist(Other->GetActorLocation(), MyPawn->GetActorLocation());
 		const bool bLit = Other->Implements<UCGFLightBearerInterface>()
@@ -783,7 +803,8 @@ void AVCNPCAIController::UpdateMovementTickRate()
 	// A resting pawn's movement only holds it on its floor: a sweep down every tick that finds what the last one found. Most
 	// of a wandering herd's time is rest between legs (WanderWaitMin-Max), so this is most of a crowd's movement (G125).
 	bMovementResting = IsMovementResting();
-	const float Interval = MovementTickInterval(FMath::Sqrt(NearestSq), Movement->IsMovingOnGround(), bMovementResting, FarDistance,
+	bMovementOnGround = IsMovementOnGround();
+	const float Interval = MovementTickInterval(FMath::Sqrt(NearestSq), bMovementOnGround, bMovementResting, FarDistance,
 		FarInterval, CVarAIRestTickInterval.GetValueOnGameThread());
 	// A slower rate saves the floor's sweeps only when a tick is one step: the movement cuts a tick longer than
 	// MaxSimulationTimeStep (0.05 s by default) into steps, each moving the capsule and sweeping for the floor, so a pawn
@@ -832,6 +853,13 @@ float AVCNPCAIController::MovementTickInterval(double NearestPlayerDistance, boo
 		}
 	}
 	return bResting ? FMath::Max(Interval, RestInterval) : Interval;
+}
+
+bool AVCNPCAIController::IsMovementOnGround() const
+{
+	// A launch waiting for the movement's next tick (a strike's push) takes the pawn off the ground in that tick.
+	const UCharacterMovementComponent* Movement = GetPawnMovement();
+	return Movement && Movement->IsMovingOnGround() && Movement->PendingLaunchVelocity.IsNearlyZero();
 }
 
 bool AVCNPCAIController::IsMovementResting() const

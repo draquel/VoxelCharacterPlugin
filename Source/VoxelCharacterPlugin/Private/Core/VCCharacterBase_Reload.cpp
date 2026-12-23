@@ -41,7 +41,7 @@ EVCReloadFrom AVCCharacterBase::GetReloadFrom() const
 bool AVCCharacterBase::CanReload() const
 {
 	const UWorld* World = GetWorld();
-	if (!World || !bRangedWeaponInHand || bArrowNocked || bReloading || bServerDrawing || IsIncapacitated()
+	if (!World || !bRangedWeaponInHand || bArrowNocked || bReloading || bServerDrawing || IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat)
 		|| World->GetTimeSeconds() < NextReloadTime)
 	{
 		return false;
@@ -99,7 +99,7 @@ void AVCCharacterBase::FinishReload()
 	}
 	bReloading = false;
 	// The weapon left the hand, the archer went down or the last arrow went: no nock (the next reload decides again).
-	if (!bRangedWeaponInHand || IsIncapacitated() || !UVCRangedAttackAbility::HasAmmoToLoad(this))
+	if (!bRangedWeaponInHand || IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat) || !UVCRangedAttackAbility::HasAmmoToLoad(this))
 	{
 		return;
 	}

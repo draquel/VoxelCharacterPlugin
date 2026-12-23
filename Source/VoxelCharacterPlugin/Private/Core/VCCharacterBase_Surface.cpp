@@ -234,7 +234,7 @@ bool AVCCharacterBase::TryChopScatter()
 
 void AVCCharacterBase::Server_ChopScatter_Implementation(const FVector& AimPoint)
 {
-	if (IsIncapacitated())
+	if (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Edit))
 	{
 		return;
 	}
@@ -280,7 +280,7 @@ bool AVCCharacterBase::TryChopVoxelTree()
 
 void AVCCharacterBase::Server_ChopVoxelTree_Implementation(const FIntVector& VoxelCoord)
 {
-	if (IsIncapacitated())
+	if (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Edit))
 	{
 		return;
 	}
@@ -372,7 +372,7 @@ void AVCCharacterBase::RequestCraft(FPrimaryAssetId RecipeId, AActor* Station)
 
 void AVCCharacterBase::Server_RestAt_Implementation(AActor* RestPoint)
 {
-	if (IsIncapacitated() || !IsRestPointInRange(RestPoint))
+	if (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Interact) || !IsRestPointInRange(RestPoint))
 	{
 		return;
 	}
@@ -384,7 +384,7 @@ void AVCCharacterBase::Server_RestAt_Implementation(AActor* RestPoint)
 
 void AVCCharacterBase::Server_SleepAt_Implementation(AActor* RestPoint)
 {
-	if (IsIncapacitated() || !IsRestPointInRange(RestPoint))
+	if (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Interact) || !IsRestPointInRange(RestPoint))
 	{
 		return;
 	}
@@ -397,7 +397,7 @@ void AVCCharacterBase::Server_SleepAt_Implementation(AActor* RestPoint)
 void AVCCharacterBase::Server_CraftRecipe_Implementation(FPrimaryAssetId RecipeId, AActor* Station)
 {
 #if WITH_INVENTORY_PLUGIN
-	if (IsIncapacitated() || !InventoryComponent)
+	if (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Craft) || !InventoryComponent)
 	{
 		return;
 	}
@@ -442,6 +442,10 @@ void AVCCharacterBase::Client_CraftResult_Implementation(const FText& RecipeName
 
 void AVCCharacterBase::Input_Craft(const FInputActionValue& Value)
 {
+	if (!MayDoSeated(EVCSeatAction::Craft))
+	{
+		return;
+	}
 	if (AVCPlayerController* PC = Cast<AVCPlayerController>(GetController()))
 	{
 		PC->ToggleCraftingUI();

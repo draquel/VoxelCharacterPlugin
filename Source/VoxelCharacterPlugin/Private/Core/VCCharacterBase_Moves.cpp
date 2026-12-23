@@ -27,7 +27,7 @@ namespace
 
 bool AVCCharacterBase::TryStartDodge()
 {
-	if (!CombatComponent || IsIncapacitated() || !ActionMontages)
+	if (!CombatComponent || IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat) || !ActionMontages)
 	{
 		return false;
 	}
@@ -124,7 +124,7 @@ bool AVCCharacterBase::ActivateMove(const FVCMoveRequest& Request)
 		return false;
 	}
 	UAbilitySystemComponent* ASC = GetAbilitySystemComponent();
-	if (!ASC || !ActionMontages || IsIncapacitated())
+	if (!ASC || !ActionMontages || IsIncapacitated() || !MayDoSeated(EVCSeatAction::Combat))
 	{
 		return false;
 	}

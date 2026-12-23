@@ -10,6 +10,10 @@
 #include "Types/CGFItemTypes.h"
 #include "Interfaces/CGFInventoryInterface.h"
 #include "Interfaces/CGFLightBearerInterface.h"
+#include "Interfaces/CGFSeatOccupantInterface.h"
+#include "Interfaces/CGFInteractionSourceInterface.h"
+#include "Core/VCSeatRules.h"
+#include "Types/CGFSeatTypes.h"
 #include "Effects/VCRagdollBuoyancy.h"
 #include "Animation/VCActionMontageComponent.h"
 #include "Engine/NetSerialization.h"
@@ -78,7 +82,9 @@ class VOXELCHARACTERPLUGIN_API AVCCharacterBase : public ACharacter,
 	public IAbilitySystemInterface,
 	public ICGFInventoryInterface,
 	public ICGFLightBearerInterface,
-	public IVCAnimatedCharacter
+	public IVCAnimatedCharacter,
+	public ICGFSeatOccupantInterface,
+	public ICGFInteractionSourceInterface
 {
 	GENERATED_BODY()
 
@@ -101,6 +107,7 @@ public:
 	virtual FGameplayTag GetAnimActionSet() const override { return ActiveActionSet; }
 	virtual const UVCCombatComponent* GetAnimCombatComponent() const override;
 	virtual bool IsAnimAiming() const override { return IsAiming(); }
+	virtual UAnimSequenceBase* GetAnimSeatedPose() const override;
 
 	/**
 	 * The action set for what a character holds in its main hand: the item's own set when it names one under
@@ -267,9 +274,20 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|Combat")
 	AActor* FindMeleeTargetUnderCrosshair();
 
-	/** True once this avatar has died (or been downed). Input and movement are off. */
+	/**
+	 * True while this avatar cannot act: dead, downed (input and movement off) or knocked down (vehicle P5c: move input
+	 * ignored, movement on, look free).
+	 * @return Whether the avatar is dead, downed or knocked down
+	 */
 	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Combat")
 	bool IsIncapacitated() const;
+
+	/**
+	 * Move input is ignored by the controller's rule and while knocked down (vehicle P5c), so the key and an AI's
+	 * AddMovementInput move nothing; look input is not touched.
+	 * @return Whether move input is ignored now
+	 */
+	virtual bool IsMoveInputIgnored() const override;
 
 	/**
 	 * Server: turn this dead, unpossessed body into the player's corpse (QA R19). The ragdoll stays where it fell;
@@ -282,6 +300,83 @@ public:
 	/** This body is a kept corpse (no longer anyone's pawn). */
 	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Combat")
 	bool IsCorpse() const { return bIsCorpse; }
+
+	// --- The seat (D298): a seated character is this character, attached to its seat's place on every machine ---
+
+	// ICGFSeatOccupantInterface
+	/** Server: take a seat. Refused for no seat, an object that is no seat, a character already seated, a dead or downed one. */
+	virtual bool EnterSeat_Implementation(UObject* Seat) override;
+	/** Server: stand at StandAt, out of the seat. The seat calls this; a request to leave goes to the seat (Server_RequestLeaveSeat). */
+	virtual bool LeaveSeat_Implementation(const FTransform& StandAt) override;
+	virtual UObject* GetOccupiedSeat_Implementation() const override;
+	virtual bool IsSeated_Implementation() const override;
+	virtual void GetStandingSize_Implementation(float& OutRadius, float& OutHalfHeight) const override;
+
+	/** @return The seat this character sits in, as it replicates; not set when it stands */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Seat")
+	const FCGFSeatRef& GetSeatRef() const { return SeatRef; }
+
+	/** @return True while this character sits in a seat (on a client: from the moment the seat is known, its owner there or not) */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Seat")
+	bool IsSeatedNow() const { return SeatRef.IsSet(); }
+
+	/** @return The role of the seat it sits in (State.Seated.Driver or State.Seated.Passenger); no tag when it stands */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Seat")
+	FGameplayTag GetSeatRole() const { return SeatRef.Role; }
+
+	/**
+	 * Whether this kind of action may happen now, by the seat the character is in (D295): everything on foot, what
+	 * VCSeatRules allows the seat's role otherwise. It reads the replicated seat, so the owner's key handler and the
+	 * server's side of the same action agree; it adds to IsIncapacitated and changes nothing about that one.
+	 * @param Action The kind of action
+	 * @return False when the seat refuses it
+	 */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Seat")
+	bool MayDoSeated(EVCSeatAction Action) const;
+
+	/**
+	 * Whether the seat lets this character out now, asked of the seat on this machine (a moving car refuses, D299).
+	 * @param OutWhyNot The seat's reason when it refuses, for the player to read
+	 * @return True when a leave request would be granted; false on foot or while the seat is not on this machine
+	 */
+	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|Seat")
+	bool CanLeaveSeatNow(FText& OutWhyNot) const;
+
+	/** @return The line a seated player reads where the interaction prompt is: "Get out", or the seat's reason for keeping it; empty on foot */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Seat")
+	FText GetSeatPrompt() const;
+
+	// ICGFInteractionSourceInterface: the interaction component asks its owner; a seated character interacts with nothing.
+	virtual UActorComponent* GetInteractionComponent_Implementation() const override;
+	virtual bool IsInteractionRefused_Implementation() const override;
+
+	/**
+	 * Server: out of the seat, whatever the seat's rule about leaving says (dying, the controller going, falling out of
+	 * the world, a save loaded). The seat is asked for a forced leave and puts the character out at its place; when the
+	 * seat is gone, or does not let go, the character stands where it is, upright. Nothing when it is not seated.
+	 */
+	void ForceLeaveSeat();
+
+	/**
+	 * @return Where a save puts this character: where it is, or, seated, where its seat would put it out (a save never
+	 * stores a place inside a car)
+	 */
+	FTransform GetSaveTransform() const;
+
+	/** A seated character's velocity is its seat's (the movement component's is zero); on foot the engine's. */
+	virtual FVector GetVelocity() const override;
+
+	/** Owning client to server: ask the seat to let this character out. The seat's rule decides (a moving car refuses). */
+	UFUNCTION(Server, Reliable)
+	void Server_RequestLeaveSeat();
+
+	/**
+	 * Server to the owning client: where it stands after leaving its seat. It comes with the cleared seat, in either
+	 * order: the place alone is kept until the seat is cleared, the cleared seat alone holds the character in its seat
+	 * until the place comes.
+	 */
+	UFUNCTION(Client, Reliable)
+	void Client_StandAt(const FTransform& StandAt);
 
 	/**
 	 * Where the server's corpse froze, each physics body's world transform (G204).
@@ -1367,13 +1462,13 @@ protected:
 	// Integration Delegate Handlers
 	// =================================================================
 
-	/** Interaction target found — forward to PlayerController for HUD prompt. */
+	/** Interaction target found (an interaction point: an interactable component): forward to PlayerController for HUD prompt. */
 	UFUNCTION()
-	void HandleInteractableFound(AActor* InteractableActor);
+	void HandleInteractableFound(UActorComponent* InteractionPoint);
 
-	/** Interaction target lost — hide HUD prompt. */
+	/** Interaction target lost (null when the point was destroyed): hide HUD prompt. */
 	UFUNCTION()
-	void HandleInteractableLost(AActor* InteractableActor);
+	void HandleInteractableLost(UActorComponent* InteractionPoint);
 
 	/** An item was equipped: re-attach the visuals for the current view mode. */
 	UFUNCTION()
@@ -1386,6 +1481,19 @@ protected:
 	/** Combat component reports knock-out: stop input/movement, wait for a revive. */
 	UFUNCTION()
 	void HandleDowned(const FCGFDamageContext& Context);
+
+	/**
+	 * Combat component reports a knock-down began or ended (every machine). Down: what the character was doing ends (an
+	 * aim, a draw, a nocked arrow, a reload, the guard, sprint, crouch, edit mode, a hold at an interaction). Up: nothing
+	 * to give back: move input returns by IsMoveInputIgnored.
+	 * @param bDown True when it went down
+	 * @param Side  The side the push came from (unused here)
+	 */
+	UFUNCTION()
+	void HandleKnockDownChanged(bool bDown, EVCHitDirection Side);
+
+	/** @return Whether this avatar is dead or downed (IsIncapacitated without the knock-down): the states that stop movement */
+	bool IsDeadOrDowned() const;
 
 	/** Shared part of death and knock-out: movement off, capsule passable, input ignored. */
 	void Incapacitate();
@@ -1562,7 +1670,14 @@ protected:
 	void Input_StopSprint(const FInputActionValue& Value);
 	void Input_StartCrouch(const FInputActionValue& Value);
 	void Input_StopCrouch(const FInputActionValue& Value);
+	/** IA_Interact down: seated, the way out (D299); on foot, the targeted point's first option (a hold option starts its hold). */
 	void Input_Interact(const FInputActionValue& Value);
+	/** IA_Interact up: the hold the key started ends. */
+	void Input_InteractReleased(const FInputActionValue& Value);
+	/** IA_InteractAlt down: on foot, the targeted point's alternate option; seated, nothing. */
+	void Input_InteractAlt(const FInputActionValue& Value);
+	/** IA_InteractAlt up: the hold the key started ends. */
+	void Input_InteractAltReleased(const FInputActionValue& Value);
 	void Input_ToggleView(const FInputActionValue& Value);
 	void Input_PrimaryAction(const FInputActionValue& Value);
 	/** IA_Dodge: TryStartDodge (D170). */
@@ -1677,4 +1792,59 @@ private:
 
 	/** A possession before play began left ApplyPossessionItemsAndVitals to BeginPlay. Server state, not replicated, not saved. */
 	bool bPossessionItemsAndVitalsOwed = false;
+
+	friend struct FVCSeatTestAccess;
+
+	/** The seat this character sits in (D298). Set and cleared on the server; a client applies or undoes the seat when it arrives. */
+	UPROPERTY(ReplicatedUsing = OnRep_SeatRef)
+	FCGFSeatRef SeatRef;
+
+	UFUNCTION()
+	void OnRep_SeatRef();
+
+	/** The seat object SeatRef names, once found on its owner. */
+	mutable TWeakObjectPtr<UObject> SeatObject;
+
+	/** The movement and the collision are off for a seat (ApplySeat, or a client waiting for its seat's owner). */
+	bool bSeatHeld = false;
+	/** Attached to the seat's place. */
+	bool bSeatApplied = false;
+	/** This machine hid the character until its seat's owner arrives. */
+	bool bSeatHidden = false;
+	/** The actor's collision before the seat turned it off. */
+	bool bSeatSavedCollision = true;
+	/** The seated tags this character added to its ability system (server), by the role it added. */
+	FGameplayTag SeatTagRole;
+	bool bSeatTagged = false;
+	/** Owning client: the place to stand came before the cleared seat. */
+	bool bHasPendingStand = false;
+	FTransform PendingStand;
+	/** Owning client: seconds left to wait for the place to stand after the seat was cleared; 0 = not waiting. */
+	float StandWaitSeconds = 0.f;
+	/** The owning player's view is on what the seat names (BeginSeatView until UndoSeat). */
+	bool bSeatViewTaken = false;
+	/** Seconds until the seat's line is shown again (twice a second: the car's speed changes what it says). */
+	float SeatPromptSeconds = 0.f;
+
+	/** @return The seat object SeatRef names on its owner; null while the owner or the seat is not on this machine */
+	UObject* ResolveSeat() const;
+	/** Movement and collision off, the first half of sitting: all a client can do before its seat's owner arrives. */
+	void HoldForSeat();
+	/** What ends on taking a seat (owner and server): aim, a draw, block, a charged swing, a reload, sprint, crouch, edit mode. */
+	void EndActionsForSeat();
+	/** The owning player's view goes to what the seat names, once this machine controls the character. */
+	void BeginSeatView(UObject* Seat);
+	/**
+	 * Every machine: movement off, collision off, attached to the seat's place, the tags on the server, shown. Where the
+	 * seat is not on this machine yet (a client), the character is held and hidden, and Tick tries again.
+	 * @return True when the character is attached to its seat
+	 */
+	bool ApplySeat();
+	/** Every machine: the reverse of ApplySeat, in reverse order; placed at StandAt when given one. */
+	void UndoSeat(const FTransform* StandAt);
+	void SetSeatTags(bool bOn);
+	/** Per frame: a seat that arrived late is applied, one that went with no call is left (server) or waited for (client). */
+	void TickSeat(float DeltaSeconds);
+	/** The seat's part of EndPlay: a body that is destroyed frees its seat; its tags never outlive it. */
+	void EndSeat(EEndPlayReason::Type EndPlayReason);
 };

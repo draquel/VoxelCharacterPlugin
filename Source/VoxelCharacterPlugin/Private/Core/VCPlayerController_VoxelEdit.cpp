@@ -63,6 +63,11 @@ void AVCPlayerController::Server_RequestVoxelModification_Implementation(const F
 		UE_LOG(LogVoxelCharacter, Warning, TEXT("Server_RequestVoxelModification: No pawn"));
 		return;
 	}
+	// A seated player edits nothing (D295): its keys do not ask, and a client that asks all the same is refused here.
+	if (!PawnMayDoSeated(EVCSeatAction::Edit))
+	{
+		return;
+	}
 
 	UVoxelChunkManager* ChunkMgr = UVoxelChunkManager::Find(GetWorld());
 	if (!ChunkMgr || !ChunkMgr->IsInitialized())
@@ -519,9 +524,16 @@ void AVCPlayerController::ToggleCraftingUI()
 		CloseCampsiteUI();
 		return;
 	}
+	// Nobody crafts from a seat (D295); shutting the panel always works.
+	if (!bCraftingOpen && !PawnMayDoSeated(EVCSeatAction::Craft))
+	{
+		return;
+	}
 	bCraftingOpen = !bCraftingOpen;
 	if (bCraftingOpen)
 	{
+		// One screen at a time: an open container gives way, and the server closes it.
+		CloseContainerUI(true);
 		if (!CraftingPanelWidget)
 		{
 			TSubclassOf<UUserWidget> ClassToUse = CraftingPanelWidgetClass ? CraftingPanelWidgetClass : TSubclassOf<UUserWidget>(UVCCraftingPanelWidget::StaticClass());
@@ -548,7 +560,7 @@ void AVCPlayerController::ToggleCraftingUI()
 		{
 			CraftingPanelWidget->RemoveFromParent();
 		}
-		if (!bInventoryOpen)
+		if (!bInventoryOpen && !bContainerOpen)
 		{
 			SetGameInputMode();
 		}
@@ -565,6 +577,8 @@ void AVCPlayerController::OpenCampsiteUI(AActor* RestPoint)
 	{
 		ToggleCraftingUI();
 	}
+	// One screen at a time: an open container gives way, and the server closes it.
+	CloseContainerUI(true);
 	if (!CampsiteWidget)
 	{
 		TSubclassOf<UUserWidget> ClassToUse = CampsiteWidgetClass ? CampsiteWidgetClass : TSubclassOf<UUserWidget>(UVCCampsiteWidget::StaticClass());
@@ -595,7 +609,7 @@ void AVCPlayerController::CloseCampsiteUI()
 	{
 		CampsiteWidget->RemoveFromParent();
 	}
-	if (!bInventoryOpen && !bCraftingOpen)
+	if (!bInventoryOpen && !bCraftingOpen && !bContainerOpen)
 	{
 		SetGameInputMode();
 	}

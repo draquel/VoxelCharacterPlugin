@@ -49,6 +49,13 @@ public:
 	// --- IAbilitySystemInterface ---
 	virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
 
+	/**
+	 * Move input is ignored by the controller's rule and while knocked down (vehicle P5c): the brain's AddMovementInput
+	 * moves nothing until the NPC is up.
+	 * @return Whether move input is ignored now
+	 */
+	virtual bool IsMoveInputIgnored() const override;
+
 	// --- IVCAnimatedCharacter (character animation P2): an NPC is always drawn in third person ---
 	virtual EVCViewMode GetAnimViewMode() const override { return EVCViewMode::ThirdPerson; }
 	virtual FGameplayTag GetAnimActionSet() const override;

@@ -280,6 +280,7 @@ bool UVCAnimInstance::GatherInput(float DeltaSeconds, FVCAnimInput& OutInput) co
 		OutInput.ActionSet = Animated->GetAnimActionSet();
 		OutInput.LocomotionSet = Animated->GetAnimLocomotionSet();
 		OutInput.bAiming = Animated->IsAnimAiming();
+		OutInput.SeatedPose = Animated->GetAnimSeatedPose();
 		if (const UVCCombatComponent* Combat = Animated->GetAnimCombatComponent())
 		{
 			OutInput.bDead = ICGFDamageableInterface::Execute_IsDead(Combat);
@@ -460,6 +461,20 @@ void UVCAnimInstance::ComputeValues(const FVCAnimInput& Input)
 	if (Input.bOffHandIK)
 	{
 		HandIKEffector = Input.OffHandGrip;
+	}
+
+	// --- Seated (D298): the seat's pose plays in place of everything, so nothing of the standing body is laid over it.
+	// At once, not eased: the body is put in its seat in one step, and the graph blends the pose in itself ---
+	bIsSeated = Input.SeatedPose != nullptr;
+	SeatedPose = Input.SeatedPose;
+	if (bIsSeated)
+	{
+		FootIKAlpha = 0.f;
+		FootBoneIKAlpha = 0.f;
+		StanceWeight = 0.f;
+		AimRaiseWeight = 0.f;
+		LookAtAlpha = 0.f;
+		HandIKAlpha = 0.f;
 	}
 
 	LastFacing = Forward;
