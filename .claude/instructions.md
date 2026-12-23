@@ -172,7 +172,7 @@ calls.
   knocked-down character is incapacitated (`IsIncapacitated`), so a new action refused to the dead and downed is refused
   to it too; a check that means "movement off" asks `IsDeadOrDowned`, since a character that lies can still be thrown.
   A new way out of the state goes through `EndKnockDown`. A new reaction to damage in the action montages leaves a
-  pushed strike alone (`IsTakingStrikePush`, P5c-M): root motion on a dedicated server replaces the push (G545).
+  pushed strike alone (`IsTakingStrikePush`, D342): root motion on a dedicated server replaces the push (G545).
 
 ### UI
 
