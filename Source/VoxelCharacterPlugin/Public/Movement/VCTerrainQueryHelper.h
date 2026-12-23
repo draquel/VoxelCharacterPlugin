@@ -127,6 +127,38 @@ public:
 		bool bSearchWholeWorld = false);
 
 	/**
+	 * Whether a hit component is the ground a pawn is placed on at a spawn, not what stands on it (G480). False for a
+	 * null component, a component that carries the scatter's tag (a tree, a rock, a collision or trunk capsule:
+	 * UVoxelScatterRenderer::GetScatterComponentTag), a skeletal mesh component (a dead body's mesh) and any component a
+	 * pawn owns. True otherwise: the terrain's collision, and a structure's floor, instanced or not (a dungeon's tiles, a
+	 * POI's pad), so a player who dies on a platform comes back on it.
+	 *
+	 * @param Component The component a ground trace hit
+	 * @return True when a pawn may stand on it at a spawn
+	 */
+	static bool IsSpawnGround(const UPrimitiveComponent* Component);
+
+	/**
+	 * The spawn's ground trace: from Start to End on the world-static channel with pawns ignored, a sphere sweep when
+	 * SweepRadius is above zero and a line otherwise, repeated with each hit that IsSpawnGround refuses added to the
+	 * ignored components (a tree stood on the way, a body lay at the spot: the first hit is not always the ground, G480).
+	 * Each skipped component is logged. A miss, or MaxSkips skipped components in a row, is false: the caller's own miss
+	 * path runs.
+	 *
+	 * @param World World context
+	 * @param Start Trace start (above the spawn)
+	 * @param End Trace end (below it)
+	 * @param SweepRadius Radius of the sweep's sphere; zero or less for a line trace
+	 * @param OutHit Receives the ground hit when the result is true
+	 * @param MaxSkips Most components skipped before giving up
+	 * @param IgnoredActor An actor the trace never meets (the pawn being placed), or null
+	 * @param bTraceComplex Trace against the complex collision (the debug settle's)
+	 * @return True when a hit on spawn ground was found
+	 */
+	static bool TraceSpawnGround(const UWorld* World, const FVector& Start, const FVector& End, float SweepRadius, FHitResult& OutHit,
+		int32 MaxSkips = 8, const AActor* IgnoredActor = nullptr, bool bTraceComplex = false);
+
+	/**
 	 * Pure: the near spawn search on a heightmap world (the planet's FindPlanetSpawnPoint on a plane; code review CR2, VCP-17):
 	 * rings Step apart around Start, eight compass directions a ring (square rings: a diagonal sample lies a ring's radius
 	 * along each axis), out to MaxSearchRadius; the first sample inside Bounds whose generated surface is dry wins. The start

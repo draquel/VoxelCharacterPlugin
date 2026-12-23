@@ -10,6 +10,10 @@
 #include "VoxelMaterialRegistry.h"
 #include "IVoxelWorldMode.h"
 #include "VoxelCharacterPlugin.h"
+#include "VoxelScatterRenderer.h"
+#include "Components/PrimitiveComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/Pawn.h"
 
 // ---------------------------------------------------------------------------
 // Query Terrain Context
@@ -548,4 +552,60 @@ bool FVCTerrainQueryHelper::FindPlanetSpawnPointAtScale(const FVector& Centre, d
 		Angle += Spacing;
 	}
 	return false;
+}
+
+bool FVCTerrainQueryHelper::IsSpawnGround(const UPrimitiveComponent* Component)
+{
+	if (!Component || Component->IsA<USkeletalMeshComponent>())
+	{
+		return false;
+	}
+	if (Cast<APawn>(Component->GetOwner()))
+	{
+		return false;
+	}
+	// The scatter's collision: its renderer tags every component it makes (a structure's instanced floor has no tag)
+	return !Component->ComponentTags.Contains(UVoxelScatterRenderer::GetScatterComponentTag());
+}
+
+bool FVCTerrainQueryHelper::TraceSpawnGround(const UWorld* World, const FVector& Start, const FVector& End, float SweepRadius, FHitResult& OutHit,
+	int32 MaxSkips, const AActor* IgnoredActor, bool bTraceComplex)
+{
+	if (!World)
+	{
+		return false;
+	}
+	FCollisionQueryParams Params(FName(TEXT("SpawnGround")), bTraceComplex);
+	if (IgnoredActor)
+	{
+		Params.AddIgnoredActor(IgnoredActor);
+	}
+	// The ground, never another pawn (G244); and not what stands on it, found below by component (G480)
+	FCollisionResponseParams IgnorePawns;
+	IgnorePawns.CollisionResponse.SetResponse(ECC_Pawn, ECR_Ignore);
+
+	for (int32 Skipped = 0; ; ++Skipped)
+	{
+		FHitResult Hit;
+		const bool bHit = SweepRadius > 0.f
+			? World->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, ECC_WorldStatic, FCollisionShape::MakeSphere(SweepRadius), Params, IgnorePawns)
+			: World->LineTraceSingleByChannel(Hit, Start, End, ECC_WorldStatic, Params, IgnorePawns);
+		if (!bHit)
+		{
+			return false;
+		}
+		if (IsSpawnGround(Hit.GetComponent()))
+		{
+			OutHit = Hit;
+			return true;
+		}
+		UE_LOG(LogVoxelCharacter, Log, TEXT("TraceSpawnGround: skipped %s (owner %s) at Z=%.0f: not the ground (G480)"),
+			Hit.GetComponent() ? *Hit.GetComponent()->GetName() : TEXT("null"),
+			Hit.GetActor() ? *Hit.GetActor()->GetName() : TEXT("none"), Hit.ImpactPoint.Z);
+		if (Skipped >= MaxSkips || !Hit.GetComponent())
+		{
+			return false;
+		}
+		Params.AddIgnoredComponent(Hit.GetComponent());
+	}
 }

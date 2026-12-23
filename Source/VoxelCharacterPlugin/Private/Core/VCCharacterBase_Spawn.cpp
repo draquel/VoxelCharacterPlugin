@@ -400,20 +400,14 @@ void AVCCharacterBase::PlaceOnTerrainAndResume()
 	const FVector TraceEnd = SpawnPos - Up * 50000.f;
 	const float SweepRadius = 50.f; // Small sphere to avoid exact-point misses on trimesh seams
 
-	FCollisionQueryParams Params;
-	Params.AddIgnoredActor(this);
-	// The ground, never another pawn: a player released first at a shared spawn blocks the WorldStatic channel, and the
-	// trace stood this one on its head, from where it fell off down the slope (G244).
-	const FCollisionResponseParams IgnorePawns = MakeGroundTraceResponse();
-
+	// The ground, never another pawn (G244) and never what stands on it: a tree, a body (G480); the trace skips those
 	FHitResult Hit;
-	const FCollisionShape SweepShape = FCollisionShape::MakeSphere(SweepRadius);
-	bool bTraceHit = GetWorld()->SweepSingleByChannel(Hit, TraceStart, TraceEnd, FQuat::Identity, ECC_WorldStatic, SweepShape, Params, IgnorePawns);
+	bool bTraceHit = FVCTerrainQueryHelper::TraceSpawnGround(GetWorld(), TraceStart, TraceEnd, SweepRadius, Hit, 8, this);
 
 	// Fallback: line trace without sweep
 	if (!bTraceHit)
 	{
-		bTraceHit = GetWorld()->LineTraceSingleByChannel(Hit, TraceStart, TraceEnd, ECC_WorldStatic, Params, IgnorePawns);
+		bTraceHit = FVCTerrainQueryHelper::TraceSpawnGround(GetWorld(), TraceStart, TraceEnd, 0.f, Hit, 8, this);
 	}
 
 	if (bTraceHit)
