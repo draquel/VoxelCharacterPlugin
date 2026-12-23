@@ -1609,7 +1609,11 @@ login imports only from the save, and the departed entry kept for the next save 
 with a Warning; without the inventory plugin nothing is given. A save from before the record gives the player the list
 once. The engine's `CopyProperties` is not overridden (no saved field of the player state is), so a seamless travel
 carries the record only through the save. Outside Shipping, `vc.StartingItems` (`Name:Count+Name:Count`, for example
-`ID_Tool_Torch:3`; `AVCGameModeBase::ParseStartingItems`) replaces the list when it is not empty.
+`ID_Tool_Torch:3`; `AVCGameModeBase::ParseStartingItems`) replaces the list when it is not empty. VoxelDemo's game mode
+(`BP_VoxelDemoGameMode`, a Blueprint child of the ThirdPerson pack's `BP_ThirdPersonGameMode`, which derives from
+`AVCGameModeBase`; made by the parent project's `Scripts/setup_demo_gamemode.py`, the terrain variety plan's T6c) lists
+three `ID_Tool_Torch`: on its saved world each player gets three once, alone, with a dedicated server and with a listen
+server, and none after a respawn.
 
 **The start trace (G110).** `log LogVoxelCharacter Verbose` traces each player's start in `AVCGameModeBase`: before and
 after `HandleStartingNewPlayer`, at `RestartPlayer` and at the player start `SpawnDefaultPawnFor` spawns at, one line
