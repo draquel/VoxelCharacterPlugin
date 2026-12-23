@@ -8,6 +8,7 @@
 
 #include "AbilitySystemComponent.h"
 #include "Animation/VCActionMontageComponent.h"
+#include "Combat/VCCombatComponent.h"
 #include "Combat/VCRangedAttackAbility.h"
 #include "Components/CapsuleComponent.h"
 #include "Core/VCPlayerController.h"
