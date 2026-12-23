@@ -39,6 +39,8 @@ struct VOXELCHARACTERPLUGIN_API FVCNPCAIDecisionInput
 
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bAIEnabled = true;
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bPawnDead = false;
+	/** The pawn lies knocked down (vehicle P5c): it cannot act, and keeps the state and the target it had. */
+	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bPawnKnockedDown = false;
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bHasRoute = false;
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bHasTarget = false;
 	UPROPERTY(BlueprintReadWrite, Category = "VoxelCharacter|AI") bool bTargetVisible = false;
@@ -458,6 +460,16 @@ protected:
 
 	/** What UpdateMovementTickRate last decided the pawn was doing (true = resting). */
 	bool bMovementResting = false;
+
+	/**
+	 * Whether the pawn's movement walks on the ground with no launch waiting for its next tick: the ground rates (far,
+	 * rest) apply only then; a pawn about to be launched is off the ground (a strike's push, G544).
+	 * @return True while it walks and no launch waits
+	 */
+	bool IsMovementOnGround() const;
+
+	/** What UpdateMovementTickRate last decided about the ground (IsMovementOnGround): a change decides the rate again. */
+	bool bMovementOnGround = false;
 
 	/** The pawn's own MaxSimulationTimeStep, put back while it ticks every frame (-1 = not read yet). */
 	float DefaultMaxSimulationTimeStep = -1.f;

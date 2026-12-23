@@ -166,6 +166,13 @@ calls.
   out of a seat ends through `UndoSeat` (attached, movement, collision, tags, view and visibility back together);
   a new way for a character to leave the world or lose its controller calls `ForceLeaveSeat` first. Nothing moves a
   seated character but its seat: no movement mode is set while seated, and a teleport leaves the seat first.
+- **A strike** (`CHARACTER_SYSTEM.md`, "Struck, pushed and knocked down"; the vehicle plan's P5c) is answered by
+  `UVCCombatComponent::ReceiveStrike` alone, on the server, in one order (down, the checks, the push's cap, the hurt,
+  dead or downed, the launch, the knock-down). The plugin names no vehicle: what struck is the context's causer. A
+  knocked-down character is incapacitated (`IsIncapacitated`), so a new action refused to the dead and downed is refused
+  to it too; a check that means "movement off" asks `IsDeadOrDowned`, since a character that lies can still be thrown.
+  A new way out of the state goes through `EndKnockDown`. A new reaction to damage in the action montages leaves a
+  pushed strike alone (`IsTakingStrikePush`, P5c-M): root motion on a dedicated server replaces the push (G545).
 
 ### UI
 

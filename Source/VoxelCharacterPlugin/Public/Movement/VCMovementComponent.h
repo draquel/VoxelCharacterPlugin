@@ -261,6 +261,8 @@ class VOXELCHARACTERPLUGIN_API UVCMovementComponent : public UCharacterMovementC
 {
 	GENERATED_BODY()
 
+	friend struct FVCStrikeTestAccess; // the strike tests run a move as the server runs a client's (MoveAutonomous)
+
 public:
 	UVCMovementComponent();
 
@@ -650,6 +652,37 @@ public:
 
 	/** On the server: the swim's entry multiplier at the move a pending correction is for, which the correction carries (G322). */
 	float GetCorrectionSwimEntrySpeedMultiplier() const { return CorrectionSwimEntrySpeedMultiplier; }
+
+	/**
+	 * Marks the launch just asked of this movement (LaunchCharacter) as a strike's (vehicle P5c): when the movement takes
+	 * it, the flight that follows is a strike's flight, which the movement's braking leaves alone (IsInStrikeFlight).
+	 * Server only: a client's own pawn learns of it from the correction that carries the launch.
+	 * @param LaunchVelocity The launch as it was asked (the movement's PendingLaunchVelocity after LaunchCharacter), uu/s.
+	 */
+	void MarkStrikeLaunch(const FVector& LaunchVelocity);
+
+	/**
+	 * @return Whether the pawn is in a strike's flight: from the movement's taking a strike's launch until it is out of
+	 * the fall (a landing, the water, the movement off) or another launch takes over. The air's braking does not act on
+	 * its velocity meanwhile, so a push carries a pawn as far whatever its braking (an NPC's factor 3, a player's 0).
+	 */
+	bool IsInStrikeFlight() const { return bStrikeFlight; }
+
+	/** On the server: IsInStrikeFlight at the move the pending correction is for, which the correction carries. */
+	bool GetCorrectionStrikeFlight() const { return bCorrectionStrikeFlight; }
+
+	/**
+	 * Holds the movement's input off, or lets it go (vehicle P5c, G551): while held, every move takes no input
+	 * acceleration (ConstrainInputAcceleration), on the server's simulation of a client's moves as on the owner's own and
+	 * its replays, so the two agree and a client cannot walk away by what its moves carry. A launch, a push, gravity and
+	 * root motion still move the pawn. Set by whoever owns the reason on every machine (the combat component while its
+	 * owner is knocked down, from the replicated state on a client).
+	 * @param bLocked True to hold the input off
+	 */
+	void SetMoveInputLocked(bool bLocked) { bMoveInputLocked = bLocked; }
+
+	/** @return Whether the movement's input is held off (SetMoveInputLocked) */
+	bool IsMoveInputLocked() const { return bMoveInputLocked; }
 
 	/**
 	 * The engine's handling of the server's response, then, for a correction, the swim's entry multiplier it carries
@@ -1331,6 +1364,36 @@ protected:
 
 	/** On a client: set when the response being handled was taken as a correction (OnClientCorrectionReceived, G322). */
 	bool bSwimCorrectionTaken = false;
+
+	/** A strike's launch is waiting (MarkStrikeLaunch) and the launch it was: taken by HandlePendingLaunch. */
+	bool bStrikeLaunchPending = false;
+	FVector StrikeLaunchVelocity = FVector::ZeroVector;
+
+	/** In a strike's flight (IsInStrikeFlight): the air's braking is skipped (ApplyVelocityBraking). */
+	bool bStrikeFlight = false;
+
+	/** On the server: bStrikeFlight at the move the pending correction is for (ServerMoveHandleClientError). */
+	bool bCorrectionStrikeFlight = false;
+
+	/** The movement's input is held off (SetMoveInputLocked): a move takes no input acceleration. */
+	bool bMoveInputLocked = false;
+
+	/**
+	 * The engine's constraint on a move's input acceleration, or none while the input is held off (SetMoveInputLocked).
+	 * @param InputAcceleration The move's input acceleration
+	 * @return The acceleration the move takes
+	 */
+	virtual FVector ConstrainInputAcceleration(const FVector& InputAcceleration) const override;
+
+	/**
+	 * The engine's taking of a pending launch; a strike's launch (MarkStrikeLaunch, the same velocity still waiting) begins
+	 * a strike's flight, any other launch ends one.
+	 * @return Whether a launch was taken
+	 */
+	virtual bool HandlePendingLaunch() override;
+
+	/** The engine's braking, except on a pawn in a strike's flight while it falls (IsInStrikeFlight). */
+	virtual void ApplyVelocityBraking(float DeltaTime, float Friction, float BrakingDeceleration) override;
 
 	/**
 	 * MaxSwimSpeed from ComputeSwimSpeed with the move's multiplier (vc.Move.SwimSpeedAtOnce 1) or the swim's entry

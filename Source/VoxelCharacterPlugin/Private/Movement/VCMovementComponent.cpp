@@ -280,18 +280,23 @@ namespace
 	 * unresolved and stands on its own floor where the correction puts it, as it did when the reference failed to
 	 * resolve; the server no longer logs the reference it could not send. A base the position is relative to is kept.
 	 * A correction also carries the swim's entry multiplier at its move (G322): a bit for none (not swimming, or before
-	 * the swim's first move), a bit for 1, else the float.
+	 * the swim's first move), a bit for 1, else the float; and, first, a bit for a strike's flight (vehicle P5c).
 	 */
 	struct FVCMoveResponseDataContainer : public FCharacterMoveResponseDataContainer
 	{
 		/** The server's SwimEntrySpeedMultiplier at the corrected move (below 0: none). */
 		float SwimEntrySpeedMultiplier = -1.f;
+		/** Whether the server's pawn was in a strike's flight at the corrected move (UVCMovementComponent::IsInStrikeFlight). */
+		bool bStrikeFlight = false;
 
 		virtual bool Serialize(UCharacterMovementComponent& CharacterMovement, FArchive& Ar, UPackageMap* PackageMap) override
 		{
 			const bool bBase = FCharacterMoveResponseDataContainer::Serialize(CharacterMovement, Ar, PackageMap);
 			if (IsCorrection())
 			{
+				uint8 bFlight = bStrikeFlight ? 1 : 0;
+				Ar.SerializeBits(&bFlight, 1);
+				bStrikeFlight = bFlight != 0;
 				uint8 bHasSwimEntry = SwimEntrySpeedMultiplier >= 0.f ? 1 : 0;
 				Ar.SerializeBits(&bHasSwimEntry, 1);
 				if (bHasSwimEntry)
@@ -320,6 +325,7 @@ namespace
 			FCharacterMoveResponseDataContainer::ServerFillResponseData(CharacterMovement, PendingAdjustment);
 			const UVCMovementComponent* VCMovement = Cast<UVCMovementComponent>(&CharacterMovement);
 			SwimEntrySpeedMultiplier = IsCorrection() && VCMovement ? VCMovement->GetCorrectionSwimEntrySpeedMultiplier() : -1.f;
+			bStrikeFlight = IsCorrection() && VCMovement && VCMovement->GetCorrectionStrikeFlight();
 			if (IsCorrection() && !ClientAdjustment.bBaseRelativePosition && FVCReplicatedBase::IsEnabled())
 			{
 				PRAGMA_DISABLE_DEPRECATION_WARNINGS
@@ -886,7 +892,10 @@ void UVCMovementComponent::ApplyMontageRootMotionMode(bool bWantsToMove)
 	}
 	// A dodge or a roll carries the capsule with input too (D168); the rest only standing (D106); none in a fall, whose
 	// velocity a montage's root motion would replace across local up (D169: an air attack leaves the fall as it was).
-	const ERootMotionMode::Type Mode = ShouldTakeMontageRootMotion(bMontageRootMotionOnlyStanding, bWantsToMove, IsPlayingCapsuleMontage(), IsFalling())
+	// A launch waiting is a fall already: this move takes it before the root motion, and a montage playing (an attack)
+	// would otherwise replace the launch's velocity along the ground with its own in the same move (G552).
+	const bool bFalling = IsFalling() || !PendingLaunchVelocity.IsNearlyZero();
+	const ERootMotionMode::Type Mode = ShouldTakeMontageRootMotion(bMontageRootMotionOnlyStanding, bWantsToMove, IsPlayingCapsuleMontage(), bFalling)
 		? ERootMotionMode::RootMotionFromMontagesOnly : ERootMotionMode::IgnoreRootMotion;
 	if (AnimInstance->RootMotionMode != Mode)
 	{
@@ -989,6 +998,11 @@ void UVCMovementComponent::SetSeated(bool bInSeated)
 void UVCMovementComponent::OnMovementModeChanged(EMovementMode PreviousMovementMode, uint8 PreviousCustomMode)
 {
 	Super::OnMovementModeChanged(PreviousMovementMode, PreviousCustomMode);
+	// A strike's flight ends with the fall, by whatever ends it: a landing, the water, the movement off (vehicle P5c).
+	if (MovementMode != MOVE_Falling)
+	{
+		bStrikeFlight = false;
+	}
 	// A fall's end (D169), on every machine (a simulated proxy by its replicated mode), not in a replay of moves after a
 	// correction: an air attack or a plunge goes on to its landing, and the server's plunge slams.
 	if (PreviousMovementMode == MOVE_Falling && MovementMode != MOVE_Falling && CharacterOwner != nullptr && !CharacterOwner->bClientUpdating)
@@ -1035,6 +1049,49 @@ void UVCMovementComponent::ApplySwimSettings()
 	MaxAcceleration = SwimmingMaxAcceleration;
 }
 
+void UVCMovementComponent::MarkStrikeLaunch(const FVector& LaunchVelocity)
+{
+	bStrikeLaunchPending = !LaunchVelocity.IsNearlyZero();
+	StrikeLaunchVelocity = LaunchVelocity;
+}
+
+FVector UVCMovementComponent::ConstrainInputAcceleration(const FVector& InputAcceleration) const
+{
+	// Every move's acceleration passes here on every machine: the owner's own move, the server's simulation of a client's
+	// move and the forced update, a correction's replay. Held, a move takes none, so the server does not walk a pawn
+	// on what a client sends while it lies and the owner predicts the same (G551, D-CR16).
+	if (bMoveInputLocked)
+	{
+		return FVector::ZeroVector;
+	}
+	return Super::ConstrainInputAcceleration(InputAcceleration);
+}
+
+bool UVCMovementComponent::HandlePendingLaunch()
+{
+	// The strike's launch is the one taken only while it is still the one waiting (a later launch replaced it otherwise).
+	const bool bStrike = bStrikeLaunchPending && PendingLaunchVelocity.Equals(StrikeLaunchVelocity, 0.01);
+	if (!Super::HandlePendingLaunch())
+	{
+		return false;
+	}
+	bStrikeLaunchPending = false;
+	// Falling now (the engine set the mode): a strike's launch begins a strike's flight, any other ends one.
+	bStrikeFlight = bStrike;
+	return true;
+}
+
+void UVCMovementComponent::ApplyVelocityBraking(float DeltaTime, float Friction, float BrakingDeceleration)
+{
+	// A strike's push carries the pawn to where it lands: the air's braking (the braking friction times its factor, 3/s on
+	// an NPC, 0 on a player's table) would shorten the same push by the kind of character it struck.
+	if (bStrikeFlight && MovementMode == MOVE_Falling)
+	{
+		return;
+	}
+	Super::ApplyVelocityBraking(DeltaTime, Friction, BrakingDeceleration);
+}
+
 bool UVCMovementComponent::IsSwimSpeedAtOnce()
 {
 	return CVarSwimSpeedAtOnce.GetValueOnGameThread() != 0;
@@ -1064,6 +1121,7 @@ void UVCMovementComponent::ServerMoveHandleClientError(float ClientTimeStamp, fl
 	if (ServerData && !ServerData->PendingAdjustment.bAckGoodMove && ServerData->PendingAdjustment.TimeStamp == ClientTimeStamp)
 	{
 		CorrectionSwimEntrySpeedMultiplier = MovementMode == MOVE_Swimming ? SwimEntrySpeedMultiplier : -1.f;
+		bCorrectionStrikeFlight = bStrikeFlight;
 	}
 }
 
@@ -1076,6 +1134,9 @@ void UVCMovementComponent::ClientHandleMoveResponse(const FCharacterMoveResponse
 	if (bSwimCorrectionTaken && MoveResponse.IsCorrection())
 	{
 		bSwimCorrectionTaken = false;
+		// A strike's launch reaches a player's own machine as this correction (the server launched it): the flight from here
+		// and the replay of the moves after it go unbraked as the server's do, or the two would part by the braking.
+		bStrikeFlight = MovementMode == MOVE_Falling && static_cast<const FVCMoveResponseDataContainer&>(MoveResponse).bStrikeFlight;
 		SwimEntrySpeedMultiplier = MovementMode == MOVE_Swimming ? static_cast<const FVCMoveResponseDataContainer&>(MoveResponse).SwimEntrySpeedMultiplier : -1.f;
 		if (MovementMode == MOVE_Swimming && SwimEntrySpeedMultiplier >= 0.f)
 		{

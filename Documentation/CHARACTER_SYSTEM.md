@@ -1,6 +1,6 @@
 # Character System
 
-> State as of 2026-11-02 (code review CR5); what a dedicated server loads of a player as of 2026-12-01 (G321); NPCs' path searches as of 2026-11-24 (G281); the graph nodes' module as of 2026-11-27 (G284, D197, D200); Water as of 2026-11-13 (the water plan's W1); the current as of 2026-11-15 (the hydrology plan's H6). Terms: `Documentation/GLOSSARY.md`.
+> State as of 2026-11-02 (code review CR5); what a dedicated server loads of a player as of 2026-12-01 (G321); NPCs' path searches as of 2026-11-24 (G281); the graph nodes' module as of 2026-11-27 (G284, D197, D200); Water as of 2026-11-13 (the water plan's W1); the current as of 2026-11-15 (the hydrology plan's H6); struck, pushed and knocked down as of 2026-12-22 (the vehicle plan's P5c). Terms: `Documentation/GLOSSARY.md`.
 
 VoxelCharacterPlugin is the player and NPC layer of the project: the character, its controller, player state and game
 mode, the movement component and camera, input, combat on GAS, NPC AI, surface gameplay (dig, place, chop, rest, craft)
@@ -91,7 +91,8 @@ attacker builds FCGFDamageContext
   -> UVCCombatStatics::ApplyDamageToActor
   -> UVCCombatComponent::ApplyDamage      (authority; rejects dead, invulnerable, friendly, vetoed)
   -> UVCDamageEffect spec                 (SetByCaller.Damage, Damage.Type.* dynamic asset tag)
-  -> UVCDamageExecution                   (Pure: Base; else max(0, Base + AttackPower - Defense)) -> IncomingDamage
+  -> UVCDamageExecution                   (Pure: Base; else max(0, Base + AttackPower - Defense); AttackPower 0 with
+                                           Damage.Trait.NoAttackPower, P5c) -> IncomingDamage
   -> UVCCharacterAttributeSet::PostGameplayEffectExecute folds IncomingDamage into Health
   -> UVCCombatComponent: OnHealthChanged; at 0 Dead or Downed per OutOfHealthPolicy
 ```
@@ -101,7 +102,8 @@ attacker builds FCGFDamageContext
   by default, breakables `Faction.Object`, hostile to everyone).
 - An actor without a combat component can take damage through `IVCDamageReceiver` (breakable props).
 - `State.Dead` / `State.Downed` are replicated loose tags on the ASC and block ability activation; `bIsDead` /
-  `bIsDowned` replicate on the component for client visuals.
+  `bIsDowned` replicate on the component for client visuals. A strike's `State.KnockedDown` sits beside them, with its
+  own replicated state ("Struck, pushed and knocked down" below).
 - `State.Weather.Wet` / `State.Weather.Cold` (the weather plan's P5) are replicated loose tags too, set by the server
   every half second in `AVCCharacterBase::UpdateWeatherEffects` from the movement component's weather read with
   hysteresis (`WetOnLevel` 0.6 / `WetOffLevel` 0.2 on the wet level; `ColdBelowC` 0 / `ColdHysteresisC` 2 on the air
@@ -444,7 +446,8 @@ Hold to draw, release to shoot; the server measures the draw, uses the arrow and
 
 1. Health reaches 0: `UVCCombatComponent::HandleOutOfHealth` sets `State.Dead` (`OnDied`, `Event.Combat.Died`) or
    `State.Downed` (`OnDowned`; `Revive` recovers, `DownedTimeout` promotes to death).
-2. `AVCCharacterBase::HandleDied`: movement off, capsule passable, input ignored, ragdoll when there is a physics asset
+2. `AVCCharacterBase::HandleDied`: movement off, capsule passable (to pawns and, since P5c, to a vehicle's body), input
+   ignored, ragdoll when there is a physics asset (started with a killing strike's push, P5c)
    (on a planet pulled toward the centre, `StartRadialRagdoll`; in water lifted to the surface, `FVCRagdollBuoyancy`:
    Water, below), items captured to the player state (`CaptureItemSnapshotToPlayerState`), then
    `AVCGameModeBase::HandlePlayerDied`.
@@ -476,6 +479,165 @@ after the corpse left the client's world and came back: within 5 uu.
 An NPC's body is left as it was: each machine's own ragdoll. It is presentation only. The server destroys it
 `DestroyAfterDeathDelay` (10 s) after the death, and nothing reads where it lies. A
 pose sent when the server's copy settles would arrive about when the body goes.
+
+### Struck, pushed and knocked down (the vehicle plan's P5c, 2026-12-22)
+
+A **strike** is a hit that hurts, pushes and knocks down: what a car does to a character it meets at speed
+(VehicleFramework's `VEHICLE_FRAMEWORK.md`, section 24), and what a later source can do through the same call.
+CommonGameFramework carries it (`FCGFStrike`, `ICGFDamageableInterface::ReceiveStrike`,
+`UCGFCombatStatics::StrikeActor`; `COMMON_TYPES.md`); `UVCCombatComponent` answers it, so players, NPCs and animals
+share one path. The design is the parent's `docs/superpowers/specs/2026-12-22-vehicle-p5c-weapon-design.md` (D328: the
+victims only; D329: a survivor lies by animation, not as a ragdoll); its provisional decisions P5c-A to P5c-Q are in
+the parent's `Documentation/FINDINGS.md`.
+
+**The order** (`ReceiveStrike_Implementation`, server only):
+
+1. Knocked down already, its get-up included: `Rejected_Down`, nothing else (P5c-E). Plain damage still lands on a
+   character that is down (a sword, an arrow, a fall); only strikes are refused.
+2. The checks that say the target cannot be hit at all, one function (`CanBeHit`): no authority, dead, no ability
+   system, invulnerable (the tag, or the engine's damage switch off), immune (`IsImmuneToDamage`), in that order. A
+   refusal ends the strike. `ApplyDamage` calls the same function first and keeps its old order of results: a
+   friendly hit on an immune target still answers `Rejected_Friendly` there, while a strike on it is refused whatever
+   the faction.
+3. The push: a push that is not finite is none; a larger one than `MaxStrikePushSpeed` (3000 cm/s, P5c-K) is cut to
+   it. A vehicle's rules cap their push at 12 m/s, so the character's cap only catches a bad caller.
+4. The hurt, when the strike has damage: through `ApplyDamage` unchanged (the guard, the defence, the events). A
+   friendly refusal is not hurt and goes on to the push and the knock-down (P5c-C); any other refusal there (a
+   misconfigured effect, logged as an error) ends the strike with no push.
+5. Out of health after the hurt: dead or downed as for any hit, no push and no knock-down; a body that ragdolls takes
+   the push with its death (below).
+6. The launch (`LaunchOwner`): `ACharacter::LaunchCharacter` with both overrides. Not for a zero push, a movement mode
+   of none (seated, dead) or a movement component that is off; `bPushed` says the movement took it.
+7. The knock-down, when the strike asks and `CanBeKnockedDown` allows: authority; not dead, downed or down already;
+   walking or falling (not swimming, not seated, not in debug flight); and the montage component's set has a fall and
+   a get-up (`UVCActionMontageComponent::CanKnockDown`). An animal's sets have neither: it is hurt and thrown and stays
+   on its feet.
+
+**No hit reaction for a pushed strike** (P5c-M). While a strike that pushes applies its damage
+(`UVCCombatComponent::IsTakingStrikePush`), `UVCActionMontageComponent::HandleDamaged` plays nothing: the push and,
+from the knock-down's mark, the fall are the reaction. A dedicated server plays a montage with root motion itself, and
+root motion in the air keeps the vertical velocity and replaces the velocity along the ground with its own step: a
+dummy struck at 40 km/h left at 2.7 m/s straight back from its own facing instead of 8.8 m/s forward and aside (G545).
+The same return comes before the guard's branch, so a raised shield that takes a pushed strike does not shake either
+(its share of the hurt is taken all the same). A strike with no push plays the hit reaction as damage does.
+
+**A montage already playing and the push** (G552, fixed by the final review). The hit reaction was not the only way:
+any montage with root motion already playing on a standing character with no input (an attack) did the same, since the
+movement decided to take a montage's root motion at the start of the move, while the pawn still walked, and the engine
+then took the launch and replaced its velocity along the ground with the montage's in that same move. An NPC or a
+player mid-attack struck between 10 and 25 km/h was thrown straight up and landed where it stood, and so was an animal
+at any speed. `UVCMovementComponent::ApplyMontageRootMotionMode` now counts a launch waiting as a fall, so the move
+that takes a launch ignores the montage's root motion as every move in the air does (D169).
+`VoxelCharacter.Strike.PushOverRootMotion` (a montage with root motion and no travel, built in the test; the editor
+only): after the move that took a push of (610, 610, 214) cm/s its velocity along the ground was 0 before the fix and
+the push's after it. P5c-M stays as the look it gives.
+
+**The flight is not braked** (a ruling of the work, P5c-N). `LaunchOwner` marks its launch on the movement
+(`UVCMovementComponent::MarkStrikeLaunch`); the movement's taking of that same launch begins a strike's flight
+(`IsInStrikeFlight`), and while it lasts and the pawn falls the movement's own braking is skipped
+(`ApplyVelocityBraking`). An NPC brakes in the air by its braking friction times its factor (3 a second) and a
+player's gait rows by nothing, so the same push threw an NPC 166 cm and a player 380 cm; unbraked, 378.6 and 379.5 cm
+(`VoxelCharacter.Strike.FlightUnbraked`, a push of (600, 0, 300)). Any other launch ends the flight, and any mode but
+falling ends it: a landing, the water, the movement off (a death turns it off). An ordinary fall and any other launch
+are braked as before (`Strike.OrdinaryFallBraked`). The player's own machine learns of the flight from the
+correction that carries the launch, a bit in the move response (`GetCorrectionStrikeFlight` on the server). Thrown by a
+car's rules at 40 km/h, the gate's dummy came to rest 2.82 to 2.90 m to the side of the car's line and a player 3.57
+to 3.62 m: the player slides further on the ground after landing.
+
+**A push on a slowed movement** (G544, fixed). The NPC brain slows a resting or far pawn's movement tick (G73, G125); a
+launch waited for the next of those ticks, the pawn standing where it was struck, and was then taken over a step as
+long as the wait, in which the air's braking ate most of it (lane 1 of `VoxelEngine.Vehicle.Strike`: 161.8 cm/s
+sideways 14 frames late, against the rules' 726). `LaunchOwner` now sets a slowed movement to tick every frame and
+turns its tick off and on, so the next tick is a frame long; the brain counts a launch waiting as off the ground
+(`AVCNPCAIController::IsMovementOnGround`) and decides its tick rate again at once when the pawn leaves or reaches the
+ground, where it waited up to a second before. Steady rates (walking, resting, swimming) are unchanged; what the
+quicker decision costs a crowd that jumps or falls often was not measured.
+
+**Down** (`FVCKnockDown`, the flag and the side, replicated as `KnockDown`; the loose tag `State.KnockedDown` beside
+it):
+
+- `EnterKnockDown` sets the state and the tag, cancels the abilities, sends `Event.Combat.KnockedDown` with the
+  instigator, broadcasts `OnKnockDownChanged` and starts the seconds' timer. The seconds are clamped to 0.1 to 30 and
+  are 2.5 when not a number (`ClampDownSeconds`). The side is the one the push came from (`DirectionOfHit` with the
+  source placed against the push), with no push the hit's side, else the front.
+- `IsKnockedDown` is part of `AVCCharacterBase::IsIncapacitated`, so every gate that refuses the dead and downed refuses
+  a character that lies: combat input, sprint, crouch, edit mode, using an item, the sheath, rest points, crafting,
+  taking a seat. The two places that mean "movement off" (the weather's living check, a seat's release) ask
+  `IsDeadOrDowned` instead: movement stays on while down, which is what lets the character be thrown.
+- Move input is ignored (`IsMoveInputIgnored`, both character classes) and jump is refused; look input stays. In first
+  person the body follows the view's yaw, so a player who looks around while down turns the lying body with it.
+- The movement takes no input while down, on both machines (G551, fixed by the final review): the knock-down's
+  changes set `UVCMovementComponent::SetMoveInputLocked` (`EnterKnockDown`, `EndKnockDown`, and `OnRep_KnockDown` on a
+  client, before any listener), and every move's acceleration passes through `ConstrainInputAcceleration`, which gives
+  none while it is set. That function runs for the owner's own move, for its replays after a correction and for the
+  server's simulation of each move a client sends, so the server no longer walks a lying player on what a modified
+  client's moves carry, and an honest client, which sends none, predicts the same. Until the state reaches the client
+  (about half its round trip) its moves still carry input the server's simulation drops, so those few moves can be
+  corrected; the strike's launch is corrected in that time anyway. Before, the input was ignored only
+  where it is read, on the player's machine. The push, the fall, gravity and root motion are not input and still move
+  the pawn (`VoxelCharacter.Strike.DownIgnoresMoves`: half a second of a client's moves at full acceleration gives a
+  lying player 0 cm/s along the ground, against 400.7 cm/s before the fix and when it is up).
+- The melee, ranged, dodge and block abilities name `State.KnockedDown` among their blocking tags and in their own
+  checks (a swing's hit, the shot, the guard). The NPC brain keeps its state and target and
+  does no work while its pawn is down (`FVCNPCAIDecisionInput::bPawnKnockedDown`).
+- The fall ends what the character was doing: what a seat ends (`EndActionsForSeat`: a reload, a draw, the guard, the
+  aim, an attack's montage, and also sprint, crouch and edit mode), the nocked arrow, a held interaction, a charge
+  and the attack's buffers.
+- **The end.** When the seconds are over: on the ground the server plays the get-up for everyone and waits its
+  length (`PlayGetUpForEveryone`: the montage's play length, which a dedicated server waits without playing it, or
+  `DefaultGetUpSeconds`, 1.5 s, with none), then `EndKnockDown`; in the air it polls every 0.1 s until it lands; in
+  the water or with movement off it ends at once with no get-up. Death and the downed state end it first, and so do `Revive`, `EndPlay` and a
+  respawn's `InitializeWithAbilitySystem` (a leftover tag of an earlier avatar). The lying character is still a
+  standing capsule: it blocks a slow car and other pawns as if it stood (accepted by the design).
+
+**The animation.** `UVCActionAnimSet::KnockDown` is a fall by side and `GetUp` a get-up by side
+(`FVCDirectionalMontages`), with the actions `EVCAnimAction::KnockDown` and `GetUp`; `GetKnockDown` falls back to the
+front, `GetGetUp` to the front and then to the set's `Revive`, and `CanKnockDown` needs both for the front. A fall holds
+its last pose (its montage's auto blend-out is off) until the get-up or `StopKnockDown`; the component judges it by
+the engine's "active" and not "playing", since a played-out montage with no blend-out is no longer playing and still
+holds the pose. The shipped sets
+(`Scripts/setup_character_layers.py`, every human set: Unarmed, SwordShield, TwoHand, Tool and Bow) play the Bow and
+Arrow pack's four knock-down clips from root-locked copies the script makes under `/Game/CharacterAnimation/Sequences`
+(the pack's clips carry about 5 m of travel in the root, which landed the body 5 m from its capsule), and one get-up,
+the pack's second get-up clip, as `GetUp.Front` for every side: all four falls end in the same face-down pose and that
+get-up starts from it. The falls last 1.4 s, the get-up 2.0 s; the throw is the push's, not the animation's. The
+script's hold rule is the knock-down's alone: a death's montage does not hold its last pose today, which P5c leaves
+as it was (G543, open). A creature's set has neither montage.
+
+**What each machine sees** (P5c-L). The fall goes to everyone as the action montages' unreliable send, played from its
+start (`Multicast_PlayAction`; a dedicated server skips it), and as the replicated state: its change to down shows the
+lying pose from the fall's end where no fall plays (a machine that learned late: relevancy, a join, a lost send), and
+its change back to up lets the pose go everywhere. A machine that first sees a character while it is down runs the
+state's RepNotify before play begins and before the body is dressed, so the montage component catches up at the end
+of its own and of both characters' BeginPlay (`CatchUpKnockDown`), and the player's character ends what the fall ends.
+The throw is the movement's: the server launches; the owner takes the server's correction, the others the replicated
+movement. The flight's flag lives on the server and the owning client only.
+
+**A strike that kills** throws the body. `EnterDead` keeps the strike's push as `DeathPush` (replicated, set just
+before the dead flag, so a client's death handlers already read it; `GetDeathPush`) and `StartDeathRagdoll` (and the
+NPC's `HandleDied`) start the ragdoll with it, the one place each machine starts a death's simulation: at the death,
+at the release of a ragdoll held for its terrain's collision (from the held place), and on a late machine that has no
+pose to take yet; a machine that has the server's corpse pose takes the pose and no push. Any other death leaves it
+zero; `Revive` and the server's `InitializeWithAbilitySystem` clear it. Killed at 80 km/h, a body slides 7 to 38 m and
+the three machines of the gate do not agree on where it rests: an NPC's ragdoll is each machine's own (G546).
+
+**The dead and the downed do not stop a car** (P5c-H): `AVCCharacterBase::Incapacitate` and the NPC's `HandleDied`
+make the capsule ignore `ECC_PhysicsBody` (the engine's channel; no vehicle type is named), as it ignores pawns,
+whatever the vehicle's rules say. The body is thrown away from its capsule, which stays where the character died.
+
+**The attack power tag** (P5c-G). A hit whose context carries `Damage.Trait.NoAttackPower` is hurt by its damage less
+the target's defence, without the instigator's attack power (`UVCDamageExecution`); a vehicle's strike carries it, so a
+driver with a sword in hand hits no harder with the car.
+
+Tests: `VoxelCharacter.Strike.*` (`Private/Tests/Test_Strike.cpp`: the shared call's `NoTarget`, `DefaultRefuses` and
+`TagsExist`; the refusals, the hurt and the push, a friend, no damage, the guard, a kill and a plain death, the edges;
+down, its refusals, what it blocks and ends, input, the NPC's hold, the get-up and its wait for the ground, the
+seconds, death and respawn while down, odd states, a character gone while down, a late learner after and before
+BeginPlay, a pushed strike's missing flinch, the unbraked flight and the braked fall, a push on a slowed movement),
+`VoxelCharacter.Combat.NoAttackPowerTag` and `.DeadCapsuleIgnoresBodies`, and `VoxelCharacter.Animation.KnockDownBySide`,
+`.GetUpFallsBack` and `.KnockDownPlays`. The game module's `VoxelEngine.Vehicle.Strike` (a car into the real
+characters, headless) and the in-editor `VoxelEngine.Replication.Strike` (a dedicated server and two clients, one of
+which learns late) are where the vehicle meets the character.
 
 ## Movement
 
@@ -1936,6 +2098,8 @@ minimap's refill rule (G64): `MAP_UI_WIDGETS.md`.
 | A dropped item's place at the water's surface | Server (`AWorldItem::SnapToGround`, the water through `UVCWaterSurfaceBridge`) | The item's `Rest` (location, rotation, up, floating); each machine with a view draws the bob about it |
 | A dead body's float | Each machine, on its own ragdoll (`FVCRagdollBuoyancy`), the dedicated server included | Not replicated: the water is the same on every machine, and the pull toward the column the body met the water in keeps the copies together; a player's corpse then takes the server's frozen pose (next row) |
 | A player's corpse's resting place | Server (its ragdoll, frozen when it settles) | `CorpsePose` on the body: each physics body's world transform, sent once; a client puts its copy there and freezes it (G204). A client's ragdoll before then waits for its terrain's collision under the body. An NPC's ten-second body is each machine's own |
+| A strike: the hurt, the push, the knock-down and its seconds | Server (`UVCCombatComponent::ReceiveStrike`) | The hurt as any damage; the push through the movement (the server's launch, the owner's correction with the flight's bit, the others' replicated movement); `KnockDown` (the flag and the side) and `State.KnockedDown`; the fall and the get-up as unreliable action montages, the lying pose from the state where no fall played (P5c-L) |
+| A killing strike's throw | Server (`DeathPush`, set before the dead flag) | Replicated; each machine starts its own ragdoll with it, so a body killed at 80 km/h rests in a different place on each (G546) |
 | Camera, input, edit mode, debug flight | Local | Not replicated |
 
 ## Console variables
@@ -1969,3 +2133,5 @@ a shooting range and a kit that hands out every held item): the game module's `v
 the foot slide per leg, `vox.Stop` measures a stop, `vox.FootSlide` the planted feet's drift; the QA rows are area F13.
 The dodge and the roll (the sword moves plan's F): `Combat.Dodge.ChooseMove`, `.Cost`, `.Immunity`, `.CancelsSwing`,
 `.AttackAfter` and `Movement.MontageCarriesCapsule`. The seated state's `Seat.*` (the vehicle plan's P3b; "Seated").
+A strike's `Strike.*`, `Combat.NoAttackPowerTag`, `Combat.DeadCapsuleIgnoresBodies`, `Animation.KnockDownBySide`,
+`Animation.GetUpFallsBack` and `Animation.KnockDownPlays` (the vehicle plan's P5c; "Struck, pushed and knocked down").

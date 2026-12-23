@@ -425,6 +425,7 @@ void AVCCharacterBase::BeginPlay()
 		CombatComponent->OnDied.AddDynamic(this, &AVCCharacterBase::HandleDied);
 		CombatComponent->OnDowned.AddDynamic(this, &AVCCharacterBase::HandleDowned);
 		CombatComponent->OnDamaged.AddDynamic(this, &AVCCharacterBase::HandleDamagedForReload);
+		CombatComponent->OnKnockDownChanged.AddUniqueDynamic(this, &AVCCharacterBase::HandleKnockDownChanged);
 	}
 
 	// --- Underwater Post-Process (the local player's view only; again on each controller change, G133) ---
@@ -451,6 +452,17 @@ void AVCCharacterBase::BeginPlay()
 	{
 		// No wait: a client's own pawn it took before its play began reports now (G338; CanReportTerrainReady).
 		ReportTerrainReadyToServer();
+	}
+
+	// --- A knock-down learned before play began (a join, relevancy: the engine runs the RepNotifies before BeginPlay,
+	// so its first OnRep reached no listener): what a change to down does here, and the lying pose on the dressed body ---
+	if (!HasAuthority() && CombatComponent && CombatComponent->IsKnockedDown())
+	{
+		HandleKnockDownChanged(true, CombatComponent->GetKnockDownSide());
+		if (ActionMontages)
+		{
+			ActionMontages->CatchUpKnockDown();
+		}
 	}
 }
 
@@ -515,7 +527,7 @@ void AVCCharacterBase::UpdateWeatherEffects()
 	using namespace VCGameplayTags;
 	// The states are read back from the ability system, not kept here: a player's lives on the player state and
 	// outlives this avatar, so a respawn finds the old tags and clears them if the new body is dry and warm.
-	const bool bAlive = !bIsCorpse && !IsIncapacitated();
+	const bool bAlive = !bIsCorpse && !IsDeadOrDowned();
 	const bool bWasWet = ASC->HasMatchingGameplayTag(State_Weather_Wet);
 	const bool bWasCold = ASC->HasMatchingGameplayTag(State_Weather_Cold);
 	const bool bWet = bAlive && HysteresisOn(bWasWet, Movement->GetWeatherWetLevel(), WetOnLevel, WetOffLevel, true);
@@ -954,7 +966,17 @@ void AVCCharacterBase::GrantDefaultAbilities(UAbilitySystemComponent* ASC)
 
 bool AVCCharacterBase::IsIncapacitated() const
 {
+	return IsDeadOrDowned() || (CombatComponent && CombatComponent->IsKnockedDown());
+}
+
+bool AVCCharacterBase::IsDeadOrDowned() const
+{
 	return CombatComponent && (ICGFDamageableInterface::Execute_IsDead(CombatComponent) || CombatComponent->IsDowned());
+}
+
+bool AVCCharacterBase::IsMoveInputIgnored() const
+{
+	return Super::IsMoveInputIgnored() || (CombatComponent && CombatComponent->IsKnockedDown());
 }
 
 AActor* AVCCharacterBase::FindMeleeTargetUnderCrosshair()
@@ -1493,6 +1515,8 @@ void AVCCharacterBase::Incapacitate()
 	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
 	{
 		Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		// A vehicle's body is a physics body: it drives over a downed or dead player (the engine's channel; no vehicle type is named).
+		Capsule->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
 	}
 	if (AController* OwningController = GetController())
 	{
@@ -1782,6 +1806,15 @@ void AVCCharacterBase::StartDeathRagdoll()
 	Body->SetCollisionProfileName(TEXT("Ragdoll"));
 	Body->SetSimulatePhysics(true);
 	StartRadialRagdoll(Body, GetCharacterMovement(), RagdollGravityDirection);
+	// A strike that killed throws the body: it starts with the strike's push, not from rest (zero for any other death).
+	if (CombatComponent)
+	{
+		const FVector Push = CombatComponent->GetDeathPush();
+		if (!Push.IsZero())
+		{
+			Body->SetAllPhysicsLinearVelocity(Push);
+		}
+	}
 	// A corpse's settle wait counts from here, not from a hold before it.
 	if (const UWorld* World = GetWorld())
 	{
@@ -3009,7 +3042,7 @@ void AVCCharacterBase::Input_Look(const FInputActionValue& Value)
 
 void AVCCharacterBase::Input_Jump(const FInputActionValue& Value)
 {
-	if (!MayDoSeated(EVCSeatAction::Move))
+	if (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Move))
 	{
 		return;
 	}

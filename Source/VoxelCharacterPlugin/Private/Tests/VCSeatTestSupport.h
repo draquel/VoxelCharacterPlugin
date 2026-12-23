@@ -68,6 +68,10 @@ struct FVCSeatTestAccess
 
 	/** An arrow on the string, as after a reload (D98). */
 	static void NockArrow(AVCCharacterBase& Character) { Character.bArrowNocked = true; }
+	/** A reload under way, as the server has it between its start and its nock (D98). */
+	static void MarkReloading(AVCCharacterBase& Character) { Character.bReloading = true; }
+	/** The guard up on the owner, as after StartBlock (D94). */
+	static void MarkBlocking(AVCCharacterBase& Character) { Character.bBlocking = true; }
 	/** @return The owner's own flag of a draw it holds */
 	static bool HoldsDraw(const AVCCharacterBase& Character) { return Character.bDrawingRangedWeapon; }
 

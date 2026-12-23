@@ -15,6 +15,9 @@
 #include "Movement/VCMovementComponent.h"
 #include "Tags/CGFGameplayTags.h"
 #include "AbilitySystemComponent.h"
+#include "Animation/AnimInstance.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
 #include "GameFramework/CharacterMovementComponent.h"
 
 // ---------------------------------------------------------------------------
@@ -378,6 +381,168 @@ bool FVCAnim_MeleeHitTime::RunTest(const FString& Parameters)
 	UAbilitySystemComponent* PlainASC = Plain->GetAbilitySystemComponent();
 	TestTrue(TEXT("The plain swing starts"), PlainASC && PlainASC->TryActivateAbilitiesByTag(FGameplayTagContainer(CGFGameplayTags::Ability_Attack_Melee)));
 	TestTrue(TEXT("No montage: damage at once"), PlainVictim->CombatComponent->GetHealth() < PlainBefore);
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// The knock-down and the get-up (vehicle P5c): a fall by the side the push came from, the front's for a side with none;
+// a get-up by side, else the front's, else the set's revive; a set with no front fall or no get-up cannot go down. On a
+// body, the fall plays, or shows its end at once for a machine that learns late; the get-up is sent to everyone and its
+// length returned (1.5 s with none).
+// ---------------------------------------------------------------------------
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCAnimation_KnockDownBySide, "VoxelCharacter.Animation.KnockDownBySide", VC_ACTION_FLAGS)
+bool FVCAnimation_KnockDownBySide::RunTest(const FString& Parameters)
+{
+	using namespace VCActionMontageTestHelpers;
+	UVCActionAnimSet* Set = MakeSet(VCGameplayTags::Equipment_AnimSet_Unarmed);
+	UAnimMontage* Front = MakeMontage(2.f);
+	UAnimMontage* Back = MakeMontage(2.f);
+	UAnimMontage* Left = MakeMontage(2.f);
+	UAnimMontage* Right = MakeMontage(2.f);
+	Set->KnockDown.Front = Front;
+	Set->KnockDown.Back = Back;
+	Set->KnockDown.Left = Left;
+	Set->KnockDown.Right = Right;
+	TestTrue(TEXT("Front's fall"), Set->GetKnockDown(EVCHitDirection::Front) == Front);
+	TestTrue(TEXT("Back's fall"), Set->GetKnockDown(EVCHitDirection::Back) == Back);
+	TestTrue(TEXT("Left's fall"), Set->GetKnockDown(EVCHitDirection::Left) == Left);
+	TestTrue(TEXT("Right's fall"), Set->GetKnockDown(EVCHitDirection::Right) == Right);
+	TestTrue(TEXT("By the action and its variant"), Set->GetMontage(EVCAnimAction::KnockDown, int32(EVCHitDirection::Left)) == Left);
+
+	UVCActionAnimSet* FrontOnly = MakeSet(VCGameplayTags::Equipment_AnimSet_Unarmed);
+	FrontOnly->KnockDown.Front = Front;
+	int32 NotFront = 0;
+	for (const EVCHitDirection Side : { EVCHitDirection::Front, EVCHitDirection::Back, EVCHitDirection::Left, EVCHitDirection::Right })
+	{
+		NotFront += FrontOnly->GetKnockDown(Side) != Front ? 1 : 0;
+	}
+	TestEqual(TEXT("Only a front: the front's for all four"), NotFront, 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCAnimation_GetUpFallsBack, "VoxelCharacter.Animation.GetUpFallsBack", VC_ACTION_FLAGS)
+bool FVCAnimation_GetUpFallsBack::RunTest(const FString& Parameters)
+{
+	using namespace VCActionMontageTestHelpers;
+	UAnimMontage* Fall = MakeMontage(2.f);
+	UAnimMontage* FrontUp = MakeMontage(1.5f);
+	UAnimMontage* BackUp = MakeMontage(1.5f);
+	UAnimMontage* Revive = MakeMontage(1.5f);
+
+	UVCActionAnimSet* Set = MakeSet(VCGameplayTags::Equipment_AnimSet_Unarmed);
+	Set->KnockDown.Front = Fall;
+	Set->GetUp.Front = FrontUp;
+	Set->GetUp.Back = BackUp;
+	Set->Revive = Revive;
+	TestTrue(TEXT("The side's get-up"), Set->GetGetUp(EVCHitDirection::Back) == BackUp);
+	TestTrue(TEXT("A side with none: the front's"), Set->GetGetUp(EVCHitDirection::Left) == FrontUp);
+	TestTrue(TEXT("By the action and its variant"), Set->GetMontage(EVCAnimAction::GetUp, int32(EVCHitDirection::Back)) == BackUp);
+	TestTrue(TEXT("A fall and a get-up: it can go down"), Set->CanKnockDown());
+
+	UVCActionAnimSet* ReviveOnly = MakeSet(VCGameplayTags::Equipment_AnimSet_Unarmed);
+	ReviveOnly->KnockDown.Front = Fall;
+	ReviveOnly->Revive = Revive;
+	TestTrue(TEXT("No get-up: the revive, front"), ReviveOnly->GetGetUp(EVCHitDirection::Front) == Revive);
+	TestTrue(TEXT("No get-up: the revive, right"), ReviveOnly->GetGetUp(EVCHitDirection::Right) == Revive);
+	TestTrue(TEXT("A fall and the revive: it can go down"), ReviveOnly->CanKnockDown());
+
+	UVCActionAnimSet* NoFall = MakeSet(VCGameplayTags::Equipment_AnimSet_Unarmed);
+	NoFall->Revive = Revive;
+	TestFalse(TEXT("No fall: it cannot go down"), NoFall->CanKnockDown());
+
+	UVCActionAnimSet* NoGetUp = MakeSet(VCGameplayTags::Equipment_AnimSet_Unarmed);
+	NoGetUp->KnockDown.Back = Fall;
+	TestFalse(TEXT("Only a back fall, nothing to get up with: it cannot go down"), NoGetUp->CanKnockDown());
+
+	UVCActionAnimSet* None = MakeSet(VCGameplayTags::Equipment_AnimSet_Unarmed);
+	TestNull(TEXT("A set with none: no get-up"), None->GetGetUp(EVCHitDirection::Front));
+	TestNull(TEXT("A set with none: no fall"), None->GetKnockDown(EVCHitDirection::Front));
+	TestFalse(TEXT("A set with none: it cannot go down"), None->CanKnockDown());
+	return true;
+}
+
+namespace VCActionMontageTestHelpers
+{
+	/** Gives a character a body that plays montages headless: the engine's skeletal cube and a plain anim instance. */
+	UAnimInstance* GiveBody(ACharacter* Character)
+	{
+		USkeletalMesh* Cube = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+		USkeletalMeshComponent* Mesh = Character ? Character->GetMesh() : nullptr;
+		if (!Cube || !Mesh)
+		{
+			return nullptr;
+		}
+		Mesh->SetSkeletalMeshAsset(Cube);
+		Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		Mesh->SetAnimInstanceClass(UAnimInstance::StaticClass());
+		return Mesh->GetAnimInstance();
+	}
+
+	/** A transient montage of a length on the skeletal cube's skeleton, holding its last pose (as the recipe's falls do). */
+	UAnimMontage* MakeBodyMontage(float Length)
+	{
+		UAnimMontage* Montage = MakeMontage(Length);
+		USkeletalMesh* Cube = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
+		Montage->SetSkeleton(Cube ? Cube->GetSkeleton() : nullptr);
+		Montage->bEnableAutoBlendOut = false;
+		return Montage;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCAnimation_KnockDownPlays, "VoxelCharacter.Animation.KnockDownPlays", VC_ACTION_FLAGS)
+bool FVCAnimation_KnockDownPlays::RunTest(const FString& Parameters)
+{
+	using namespace VCActionMontageTestHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCKnockDownPlaysWorld"), /*bDestroyActorsFirst=*/true);
+	UVCActionAnimSet* Set = MakeSet(VCGameplayTags::Equipment_AnimSet_Unarmed);
+	UAnimMontage* FrontFall = MakeBodyMontage(2.f);
+	UAnimMontage* LeftFall = MakeBodyMontage(2.5f);
+	UAnimMontage* GetUp = MakeBodyMontage(1.25f);
+	GetUp->bEnableAutoBlendOut = true;
+	Set->KnockDown.Front = FrontFall;
+	Set->KnockDown.Left = LeftFall;
+	Set->GetUp.Front = GetUp;
+
+	AVCNPCCharacterBase* NPC = SpawnFighter(W.World, CGFGameplayTags::Faction_Monster, FVector::ZeroVector, false, Set);
+	UAnimInstance* Anim = NPC ? GiveBody(NPC) : nullptr;
+	if (!TestNotNull(TEXT("NPC"), NPC) || !TestNotNull(TEXT("A body with an anim instance"), Anim))
+	{
+		return false;
+	}
+	UVCActionMontageComponent* Montages = NPC->ActionMontages;
+	TestTrue(TEXT("Its set can go down"), Montages->CanKnockDown());
+
+	Montages->ShowKnockDown(EVCHitDirection::Left, /*bFromItsEnd=*/false);
+	TestTrue(TEXT("The left's fall plays"), Anim->Montage_IsPlaying(LeftFall));
+	TestFalse(TEXT("Not the front's"), Anim->Montage_IsPlaying(FrontFall));
+	TestTrue(TEXT("From its start"), Anim->Montage_GetPosition(LeftFall) < 0.1f);
+	Montages->StopKnockDown();
+	TestFalse(TEXT("Let go"), Anim->Montage_IsPlaying(LeftFall));
+
+	Montages->ShowKnockDown(EVCHitDirection::Back, /*bFromItsEnd=*/true);
+	TestTrue(TEXT("No back fall: the front's plays"), Anim->Montage_IsPlaying(FrontFall));
+	TestTrue(TEXT("Learned late: at its end"), FMath::IsNearlyEqual(Anim->Montage_GetPosition(FrontFall), FrontFall->GetPlayLength(), 1.0e-3f));
+
+	const float Length = Montages->PlayGetUpForEveryone(EVCHitDirection::Back);
+	TestTrue(TEXT("The get-up's length"), FMath::IsNearlyEqual(Length, 1.25f, 1.0e-4f));
+	TestTrue(TEXT("The get-up plays here"), Anim->Montage_IsPlaying(GetUp));
+	TestTrue(TEXT("It was the get-up action"), Montages->GetLastAction() == EVCAnimAction::GetUp);
+	TestFalse(TEXT("The fall gives way to it"), Anim->Montage_IsPlaying(FrontFall));
+
+	// A set without them: nothing plays, and the get-up's wait is 1.5 s.
+	UVCActionAnimSet* Bare = MakeSet(VCGameplayTags::Equipment_AnimSet_Unarmed);
+	AVCNPCCharacterBase* Plain = SpawnFighter(W.World, CGFGameplayTags::Faction_Monster, FVector(0.0, 500.0, 0.0), false, Bare);
+	UAnimInstance* PlainAnim = Plain ? GiveBody(Plain) : nullptr;
+	if (!TestNotNull(TEXT("Plain NPC"), Plain) || !TestNotNull(TEXT("Plain body"), PlainAnim))
+	{
+		return false;
+	}
+	TestFalse(TEXT("A bare set cannot go down"), Plain->ActionMontages->CanKnockDown());
+	Plain->ActionMontages->ShowKnockDown(EVCHitDirection::Front, false);
+	TestFalse(TEXT("No fall plays"), PlainAnim->IsAnyMontagePlaying());
+	TestTrue(TEXT("No get-up: 1.5 s"), FMath::IsNearlyEqual(Plain->ActionMontages->PlayGetUpForEveryone(EVCHitDirection::Front), 1.5f, 1.0e-4f));
+	TestFalse(TEXT("And nothing plays"), PlainAnim->IsAnyMontagePlaying());
 	return true;
 }
 
