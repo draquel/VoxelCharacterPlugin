@@ -521,6 +521,17 @@ dummy struck at 40 km/h left at 2.7 m/s straight back from its own facing instea
 The same return comes before the guard's branch, so a raised shield that takes a pushed strike does not shake either
 (its share of the hurt is taken all the same). A strike with no push plays the hit reaction as damage does.
 
+**A montage already playing and the push** (G552, fixed by the final review). The hit reaction was not the only way:
+any montage with root motion already playing on a standing character with no input (an attack) did the same, since the
+movement decided to take a montage's root motion at the start of the move, while the pawn still walked, and the engine
+then took the launch and replaced its velocity along the ground with the montage's in that same move. An NPC or a
+player mid-attack struck between 10 and 25 km/h was thrown straight up and landed where it stood, and so was an animal
+at any speed. `UVCMovementComponent::ApplyMontageRootMotionMode` now counts a launch waiting as a fall, so the move
+that takes a launch ignores the montage's root motion as every move in the air does (D169).
+`VoxelCharacter.Strike.PushOverRootMotion` (a montage with root motion and no travel, built in the test; the editor
+only): after the move that took a push of (610, 610, 214) cm/s its velocity along the ground was 0 before the fix and
+the push's after it. P5c-M stays as the look it gives.
+
 **The flight is not braked** (a ruling of the work, P5c-N). `LaunchOwner` marks its launch on the movement
 (`UVCMovementComponent::MarkStrikeLaunch`); the movement's taking of that same launch begins a strike's flight
 (`IsInStrikeFlight`), and while it lasts and the pawn falls the movement's own braking is skipped
@@ -555,6 +566,17 @@ it):
   `IsDeadOrDowned` instead: movement stays on while down, which is what lets the character be thrown.
 - Move input is ignored (`IsMoveInputIgnored`, both character classes) and jump is refused; look input stays. In first
   person the body follows the view's yaw, so a player who looks around while down turns the lying body with it.
+- The movement takes no input while down, on both machines (G551, fixed by the final review): the knock-down's
+  changes set `UVCMovementComponent::SetMoveInputLocked` (`EnterKnockDown`, `EndKnockDown`, and `OnRep_KnockDown` on a
+  client, before any listener), and every move's acceleration passes through `ConstrainInputAcceleration`, which gives
+  none while it is set. That function runs for the owner's own move, for its replays after a correction and for the
+  server's simulation of each move a client sends, so the server no longer walks a lying player on what a modified
+  client's moves carry, and an honest client, which sends none, predicts the same. Until the state reaches the client
+  (about half its round trip) its moves still carry input the server's simulation drops, so those few moves can be
+  corrected; the strike's launch is corrected in that time anyway. Before, the input was ignored only
+  where it is read, on the player's machine. The push, the fall, gravity and root motion are not input and still move
+  the pawn (`VoxelCharacter.Strike.DownIgnoresMoves`: half a second of a client's moves at full acceleration gives a
+  lying player 0 cm/s along the ground, against 400.7 cm/s before the fix and when it is up).
 - The melee, ranged, dodge and block abilities name `State.KnockedDown` among their blocking tags and in their own
   checks (a swing's hit, the shot, the guard). The NPC brain keeps its state and target and
   does no work while its pawn is down (`FVCNPCAIDecisionInput::bPawnKnockedDown`).
