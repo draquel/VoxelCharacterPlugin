@@ -352,6 +352,12 @@ bool UVCCombatComponent::LaunchOwner(const FVector& Push)
 		return false;
 	}
 	Character->LaunchCharacter(Push, /*bXYOverride=*/true, /*bZOverride=*/true);
+	// A strike's flight: the push carries the pawn through the air with no braking of the movement's own (an NPC's air
+	// braking, 3/s, took a third of a 40 km/h throw's distance), the same for every kind of character, until it lands.
+	if (UVCMovementComponent* VCMovement = Cast<UVCMovementComponent>(Movement))
+	{
+		VCMovement->MarkStrikeLaunch(Movement->PendingLaunchVelocity);
+	}
 	// The launch is taken at the movement's next tick. A movement ticked slowly (an NPC's brain slows a resting or far
 	// pawn's, G73 and G125) would keep it waiting up to its interval, the pawn standing where it was struck, and then take
 	// it with a step as long as the wait, in which the air's braking eats most of it. It ticks every frame from the next

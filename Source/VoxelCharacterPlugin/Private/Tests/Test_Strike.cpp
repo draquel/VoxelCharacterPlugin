@@ -21,6 +21,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Core/VCGameplayTags.h"
+#include "Core/VCCharacterBase.h"
 #include "Core/VCNPCCharacterBase.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
@@ -475,14 +476,13 @@ bool FVCStrike_HurtAndPush::RunTest(const FString& Parameters)
 
 	TestTrue(TEXT("The launch is the push, both parts overridden"), Target->GetCharacterMovement()->PendingLaunchVelocity.Equals(StrikePush, 1.0e-3));
 
-	// The movement tick takes the launch, then falls for 1/60 s under the character's own air braking (the movement
-	// component's BrakingFriction 1 times BrakingFrictionFactor 3: 5% of the horizontal speed a tick) and gravity.
+	// The movement tick takes the launch, then falls for 1/60 s under gravity alone: a strike's flight is not braked by
+	// the movement's air braking (the NPC's BrakingFriction 1 times BrakingFrictionFactor 3 took 5% of the level speed a tick).
 	const UCharacterMovementComponent* Move = Target->GetCharacterMovement();
-	const double Braked = 1.0 - Move->BrakingFriction * Move->BrakingFrictionFactor / 60.0;
 	TickMovement(Target);
 	const FVector Velocity = Move->Velocity;
-	TestEqual(TEXT("After the tick: X is the push's, less a tick of air braking"), Velocity.X, StrikePush.X * Braked, 1.0);
-	TestEqual(TEXT("After the tick: Y is the push's, less a tick of air braking"), Velocity.Y, StrikePush.Y * Braked, 1.0);
+	TestEqual(TEXT("After the tick: X is the push's, unbraked"), Velocity.X, StrikePush.X, 1.0);
+	TestEqual(TEXT("After the tick: Y is the push's, unbraked"), Velocity.Y, StrikePush.Y, 1.0);
 	TestEqual(TEXT("After the tick: Z is the push's, less a tick of gravity"), Velocity.Z, StrikePush.Z + Move->GetGravityZ() / 60.0, 2.0);
 	TestEqual(TEXT("Falling after the launch"), static_cast<int32>(Move->MovementMode.GetValue()), static_cast<int32>(MOVE_Falling));
 	TestTrue(TEXT("A living target keeps no death push"), Target->CombatComponent->GetDeathPush().IsZero());
@@ -1472,16 +1472,277 @@ bool FVCStrike_PushWakesSlowMovement::RunTest(const FString& Parameters)
 		const FCGFStrikeResult Result = UCGFCombatStatics::StrikeActor(Case.NPC, Strike);
 		TestTrue(*FString::Printf(TEXT("%s: pushed"), Case.What), Result.bPushed);
 		TestEqual(*FString::Printf(TEXT("%s: knocked down as asked"), Case.What), Result.bKnockedDown, Case.bDown);
-		// One tick of air braking (BrakingFriction times BrakingFrictionFactor of the horizontal speed a second).
-		const double Braked = 1.0 - Move->BrakingFriction * Move->BrakingFrictionFactor * Dt;
+		// A strike's flight is not braked by the movement (its BrakingFriction times BrakingFrictionFactor would take 5% a frame).
 		Step(W.World, 1);
 		TestTrue(*FString::Printf(TEXT("%s: the next frame's movement took the launch (still waiting: %s)"), Case.What, *Move->PendingLaunchVelocity.ToCompactString()),
 			Move->PendingLaunchVelocity.IsNearlyZero());
-		TestEqual(*FString::Printf(TEXT("%s: after one frame, X is the push's less a frame of air braking"), Case.What), Move->Velocity.X, Push.X * Braked, 6.0);
-		TestEqual(*FString::Printf(TEXT("%s: after one frame, Y is the push's less a frame of air braking"), Case.What), Move->Velocity.Y, Push.Y * Braked, 6.0);
+		TestEqual(*FString::Printf(TEXT("%s: after one frame, X is the push's"), Case.What), Move->Velocity.X, Push.X, 6.0);
+		TestEqual(*FString::Printf(TEXT("%s: after one frame, Y is the push's"), Case.What), Move->Velocity.Y, Push.Y, 6.0);
 		Step(W.World, 1);
-		TestEqual(*FString::Printf(TEXT("%s: after two frames, Y is the push's less two frames of braking"), Case.What), Move->Velocity.Y, Push.Y * Braked * Braked, 6.0);
+		TestEqual(*FString::Printf(TEXT("%s: after two frames, Y is still the push's"), Case.What), Move->Velocity.Y, Push.Y, 6.0);
 	}
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// A strike that pushes plays no flinch (P5c-M, G545), and a strike's flight is not braked by the movement (vehicle P5c,
+// the gate's correctness round): the same push carries an NPC (air braking 3/s) and a player (0) as far.
+// ---------------------------------------------------------------------------
+namespace VCStrikeFlightHelpers
+{
+	using namespace VCStrikeDownHelpers;
+
+	/** The down set with a hit reaction from every side (a montage of 0.6 s; no body needed for the count). */
+	UVCActionAnimSet* MakeFlinchSet()
+	{
+		UVCActionAnimSet* Set = MakeDownSet();
+		UAnimMontage* Flinch = MakeDownMontage(0.6f, /*bBody=*/false);
+		Set->HitReact.Front = Flinch;
+		Set->HitReact.Back = Flinch;
+		Set->HitReact.Left = Flinch;
+		Set->HitReact.Right = Flinch;
+		return Set;
+	}
+
+	/** Turns the world's wind drift off on a character, so its air velocity is the push's and gravity's alone. */
+	void NoWind(ACharacter* Character)
+	{
+		if (UVCMovementComponent* Move = Character ? Cast<UVCMovementComponent>(Character->GetCharacterMovement()) : nullptr)
+		{
+			Move->WindPushFactor = 0.f;
+		}
+	}
+
+	/** What one flight from a strike to its landing saw. */
+	struct FFlight
+	{
+		/** Level distance from where it stood at the strike to where it landed, uu. */
+		double LevelDistance = -1.0;
+		/** Its level velocity in the last frame it was still falling, uu/s. */
+		FVector LastAirLevelVelocity = FVector::ZeroVector;
+		/** Frames in the air; -1 when it never landed in the watch. */
+		int32 AirFrames = -1;
+		/** Whether the movement said it was in a strike's flight in every frame it fell. */
+		bool bFlightEveryFrame = true;
+	};
+
+	/** Steps the world until Character lands (at most Frames), from a strike just made. */
+	FFlight WatchFlight(UWorld* World, ACharacter* Character, const FVector& From, int32 Frames = 240)
+	{
+		FFlight Seen;
+		const UVCMovementComponent* Move = Cast<UVCMovementComponent>(Character->GetCharacterMovement());
+		for (int32 Frame = 1; Frame <= Frames; ++Frame)
+		{
+			Step(World, 1);
+			if (Move->IsFalling())
+			{
+				Seen.LastAirLevelVelocity = FVector(Move->Velocity.X, Move->Velocity.Y, 0.0);
+				Seen.bFlightEveryFrame &= Move->IsInStrikeFlight();
+				continue;
+			}
+			if (Frame > 1)
+			{
+				Seen.AirFrames = Frame - 1;
+				Seen.LevelDistance = FVector::Dist2D(Character->GetActorLocation(), From);
+				return Seen;
+			}
+		}
+		return Seen;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_PushNoFlinch, "VoxelCharacter.Strike.PushNoFlinch", VC_STRIKE_FLAGS)
+bool FVCStrike_PushNoFlinch::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeFlightHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikePushNoFlinchWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	AVCNPCCharacterBase* Pushed = SpawnDowner(W.World, FVector(0.0, 0.0, 150.0), MakeFlinchSet());
+	AVCNPCCharacterBase* Hit = SpawnDowner(W.World, FVector(0.0, 3000.0, 150.0), MakeFlinchSet());
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !Pushed || !Hit) { AddError(TEXT("Spawn failed")); return false; }
+	NoWind(Pushed);
+	Step(W.World, 30);
+	TestEqual(TEXT("On the floor before"), ModeOf(Pushed), static_cast<int32>(MOVE_Walking));
+
+	// A car's strike under the knock-down's mark: hurt and pushed, no knock-down asked. The push is the reaction.
+	const FVector Push(610.0, 610.0, 214.0);
+	const int32 PlayedBefore = Pushed->ActionMontages->GetActionsPlayed();
+	const FCGFStrikeResult Result = UCGFCombatStatics::StrikeActor(Pushed, MakeStrike(Attacker, 10.f, Push));
+	TestEqual(TEXT("Hurt"), ResultName(Result.Damage), ResultName(ECGFDamageResult::Applied));
+	TestTrue(TEXT("Pushed"), Result.bPushed);
+	TestFalse(TEXT("Not knocked down"), Result.bKnockedDown);
+	TestEqual(*FString::Printf(TEXT("No hit reaction played (actions %d -> %d, the last %s)"), PlayedBefore, Pushed->ActionMontages->GetActionsPlayed(),
+		*StaticEnum<EVCAnimAction>()->GetNameStringByValue(static_cast<int64>(Pushed->ActionMontages->GetLastAction()))),
+		Pushed->ActionMontages->GetActionsPlayed(), PlayedBefore);
+	Step(W.World, 1);
+	const UCharacterMovementComponent* Move = Pushed->GetCharacterMovement();
+	const FVector Level(Move->Velocity.X, Move->Velocity.Y, 0.0);
+	TestTrue(*FString::Printf(TEXT("After the launch the level velocity is the push's (%s)"), *Level.ToCompactString()),
+		Move->IsFalling() && Level.Equals(FVector(Push.X, Push.Y, 0.0), 1.0));
+
+	// The counter-case: damage with no push still flinches.
+	const int32 HitBefore = Hit->ActionMontages->GetActionsPlayed();
+	const FCGFStrikeResult Plain = UCGFCombatStatics::StrikeActor(Hit, MakeStrike(Attacker, 10.f, FVector::ZeroVector));
+	TestEqual(TEXT("Damage with no push: hurt"), ResultName(Plain.Damage), ResultName(ECGFDamageResult::Applied));
+	TestFalse(TEXT("and not pushed"), Plain.bPushed);
+	TestEqual(TEXT("and one action played"), Hit->ActionMontages->GetActionsPlayed(), HitBefore + 1);
+	TestTrue(TEXT("the hit reaction"), Hit->ActionMontages->GetLastAction() == EVCAnimAction::HitReact);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_FlightUnbraked, "VoxelCharacter.Strike.FlightUnbraked", VC_STRIKE_FLAGS)
+bool FVCStrike_FlightUnbraked::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeFlightHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeFlightUnbrakedWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	AVCNPCCharacterBase* NPC = SpawnCombatant(W.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(0.0, 0.0, 150.0));
+	AVCCharacterBase* Player = VCSeatTests::SpawnPlayer(W.World, FVector(0.0, 3000.0, 150.0));
+	AVCNPCCharacterBase* Twice = SpawnCombatant(W.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(0.0, -3000.0, 150.0));
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !NPC || !Player || !Twice) { AddError(TEXT("Spawn failed")); return false; }
+	for (ACharacter* Character : { static_cast<ACharacter*>(NPC), static_cast<ACharacter*>(Player), static_cast<ACharacter*>(Twice) })
+	{
+		NoWind(Character);
+	}
+	Step(W.World, 30);
+	const UCharacterMovementComponent* NPCMove = NPC->GetCharacterMovement();
+	const UCharacterMovementComponent* PlayerMove = Player->GetCharacterMovement();
+	AddInfo(FString::Printf(TEXT("Air braking: the NPC's %.2f x %.2f, the player's %.2f x %.2f (per second)"), NPCMove->BrakingFriction, NPCMove->BrakingFrictionFactor,
+		PlayerMove->BrakingFriction, PlayerMove->BrakingFrictionFactor));
+	TestTrue(TEXT("The NPC brakes in the air when not struck (the case this guards)"), NPCMove->BrakingFriction * NPCMove->BrakingFrictionFactor > 1.f);
+	TestEqual(TEXT("The NPC stands"), ModeOf(NPC), static_cast<int32>(MOVE_Walking));
+	TestEqual(TEXT("The player stands"), ModeOf(Player), static_cast<int32>(MOVE_Walking));
+
+	// The same push on both: the same level distance in the air, and the launch's level speed at the landing.
+	const FVector Push(600.0, 0.0, 300.0);
+	const FVector NPCFrom = NPC->GetActorLocation();
+	const FVector PlayerFrom = Player->GetActorLocation();
+	TestTrue(TEXT("The NPC pushed"), UCGFCombatStatics::StrikeActor(NPC, MakeStrike(Attacker, 0.f, Push)).bPushed);
+	TestTrue(TEXT("The player pushed"), UCGFCombatStatics::StrikeActor(Player, MakeStrike(Attacker, 0.f, Push)).bPushed);
+	FFlight NPCFlight;
+	FFlight PlayerFlight;
+	{
+		// Both watched in the same frames.
+		const UVCMovementComponent* A = Cast<UVCMovementComponent>(NPCMove);
+		const UVCMovementComponent* B = Cast<UVCMovementComponent>(PlayerMove);
+		bool bADone = false, bBDone = false;
+		for (int32 Frame = 1; Frame <= 240 && !(bADone && bBDone); ++Frame)
+		{
+			Step(W.World, 1);
+			auto Watch = [Frame](const UVCMovementComponent* Move, const ACharacter* Character, const FVector& From, FFlight& Seen, bool& bDone)
+			{
+				if (bDone)
+				{
+					return;
+				}
+				if (Move->IsFalling())
+				{
+					Seen.LastAirLevelVelocity = FVector(Move->Velocity.X, Move->Velocity.Y, 0.0);
+					Seen.bFlightEveryFrame &= Move->IsInStrikeFlight();
+				}
+				else if (Frame > 1)
+				{
+					Seen.AirFrames = Frame - 1;
+					Seen.LevelDistance = FVector::Dist2D(Character->GetActorLocation(), From);
+					bDone = true;
+				}
+			};
+			Watch(A, NPC, NPCFrom, NPCFlight, bADone);
+			Watch(B, Player, PlayerFrom, PlayerFlight, bBDone);
+		}
+	}
+	AddInfo(FString::Printf(TEXT("The NPC: %.1f cm in %d frames, %.1f cm/s level at the last air frame; the player: %.1f cm in %d frames, %.1f cm/s"),
+		NPCFlight.LevelDistance, NPCFlight.AirFrames, NPCFlight.LastAirLevelVelocity.Size(), PlayerFlight.LevelDistance, PlayerFlight.AirFrames,
+		PlayerFlight.LastAirLevelVelocity.Size()));
+	TestTrue(TEXT("The NPC landed"), NPCFlight.AirFrames > 0);
+	TestTrue(TEXT("The player landed"), PlayerFlight.AirFrames > 0);
+	// Within 2 cm: the two land in the same frame from the same height, the capsules' sizes alike.
+	TestTrue(*FString::Printf(TEXT("The same level distance in the air, within 2 cm (the NPC %.1f, the player %.1f)"), NPCFlight.LevelDistance, PlayerFlight.LevelDistance),
+		NPCFlight.LevelDistance > 0.0 && FMath::Abs(NPCFlight.LevelDistance - PlayerFlight.LevelDistance) <= 2.0);
+	TestTrue(*FString::Printf(TEXT("The NPC's level velocity at the landing is the launch's (%s)"), *NPCFlight.LastAirLevelVelocity.ToCompactString()),
+		NPCFlight.LastAirLevelVelocity.Equals(FVector(Push.X, Push.Y, 0.0), 1.0));
+	TestTrue(*FString::Printf(TEXT("The player's too (%s)"), *PlayerFlight.LastAirLevelVelocity.ToCompactString()),
+		PlayerFlight.LastAirLevelVelocity.Equals(FVector(Push.X, Push.Y, 0.0), 1.0));
+	TestTrue(TEXT("Both in a strike's flight every frame they fell"), NPCFlight.bFlightEveryFrame && PlayerFlight.bFlightEveryFrame);
+	TestFalse(TEXT("The flight ends with the landing (the NPC)"), Cast<UVCMovementComponent>(NPCMove)->IsInStrikeFlight());
+	TestFalse(TEXT("(the player)"), Cast<UVCMovementComponent>(PlayerMove)->IsInStrikeFlight());
+
+	// Struck again in the air: the second push takes over, unbraked as well.
+	const FVector TwiceFrom = Twice->GetActorLocation();
+	TestTrue(TEXT("Struck once"), UCGFCombatStatics::StrikeActor(Twice, MakeStrike(Attacker, 0.f, Push)).bPushed);
+	Step(W.World, 10);
+	const FVector Again(0.0, -500.0, 200.0);
+	TestTrue(TEXT("In the air at the second"), Twice->GetCharacterMovement()->IsFalling());
+	TestTrue(TEXT("Struck again in the air"), UCGFCombatStatics::StrikeActor(Twice, MakeStrike(Attacker, 0.f, Again)).bPushed);
+	const FFlight Second = WatchFlight(W.World, Twice, TwiceFrom);
+	TestTrue(*FString::Printf(TEXT("After the second strike the level velocity at the landing is its push's (%s)"), *Second.LastAirLevelVelocity.ToCompactString()),
+		Second.AirFrames > 0 && Second.LastAirLevelVelocity.Equals(FVector(Again.X, Again.Y, 0.0), 1.0));
+	TestTrue(TEXT("in a strike's flight throughout"), Second.bFlightEveryFrame);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_OrdinaryFallBraked, "VoxelCharacter.Strike.OrdinaryFallBraked", VC_STRIKE_FLAGS)
+bool FVCStrike_OrdinaryFallBraked::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeFlightHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeOrdinaryFallWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	// High above the floor: the fall lasts the frames read.
+	AVCNPCCharacterBase* Ledge = SpawnCombatant(W.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(0.0, 0.0, 3000.0));
+	AVCNPCCharacterBase* Launched = SpawnCombatant(W.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(0.0, 3000.0, 150.0));
+	AVCNPCCharacterBase* Ended = SpawnCombatant(W.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(0.0, -3000.0, 150.0));
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !Ledge || !Launched || !Ended) { AddError(TEXT("Spawn failed")); return false; }
+	for (ACharacter* Character : { static_cast<ACharacter*>(Ledge), static_cast<ACharacter*>(Launched), static_cast<ACharacter*>(Ended) })
+	{
+		NoWind(Character);
+	}
+	Step(W.World, 30);
+
+	// Off a ledge with level speed: braked as before (BrakingFriction times BrakingFrictionFactor of the level speed a second).
+	UCharacterMovementComponent* LedgeMove = Ledge->GetCharacterMovement();
+	LedgeMove->SetMovementMode(MOVE_Falling);
+	LedgeMove->Velocity = FVector(600.0, 0.0, 0.0);
+	const double Braked = 1.0 - static_cast<double>(LedgeMove->BrakingFriction * LedgeMove->BrakingFrictionFactor) * Dt;
+	Step(W.World, 1);
+	TestTrue(TEXT("The ledge's fall: falling"), LedgeMove->IsFalling());
+	TestFalse(TEXT("and no strike's flight"), Cast<UVCMovementComponent>(LedgeMove)->IsInStrikeFlight());
+	TestEqual(TEXT("A fall off a ledge is braked a frame's worth"), LedgeMove->Velocity.X, 600.0 * Braked, 1.0);
+
+	// A launch that is not a strike's (a jump pad, an ability): braked as before.
+	UCharacterMovementComponent* LaunchedMove = Launched->GetCharacterMovement();
+	Launched->LaunchCharacter(FVector(600.0, 0.0, 300.0), true, true);
+	// One movement tick of a frame (the brain of an NPC at rest slows its movement's ticks; a strike's push wakes it, this does not).
+	TickMovement(Launched);
+	TestFalse(TEXT("Another launch is no strike's flight"), Cast<UVCMovementComponent>(LaunchedMove)->IsInStrikeFlight());
+	TestEqual(TEXT("and is braked a frame's worth"), LaunchedMove->Velocity.X, 600.0 * Braked, 1.0);
+
+	// A strike's flight that ends without a landing: the water, the movement off. Each ends it.
+	UVCMovementComponent* EndedMove = Cast<UVCMovementComponent>(Ended->GetCharacterMovement());
+	TestTrue(TEXT("Pushed"), UCGFCombatStatics::StrikeActor(Ended, MakeStrike(Attacker, 0.f, FVector(600.0, 0.0, 300.0))).bPushed);
+	Step(W.World, 1);
+	TestTrue(TEXT("In a strike's flight"), EndedMove->IsInStrikeFlight());
+	EndedMove->SetMovementMode(MOVE_Swimming);
+	TestFalse(TEXT("Into the water: the flight is over"), EndedMove->IsInStrikeFlight());
+	EndedMove->SetMovementMode(MOVE_Falling);
+	TestFalse(TEXT("and a fall after it is no strike's flight"), EndedMove->IsInStrikeFlight());
+	TestTrue(TEXT("Pushed again"), UCGFCombatStatics::StrikeActor(Ended, MakeStrike(Attacker, 0.f, FVector(600.0, 0.0, 300.0))).bPushed);
+	Step(W.World, 1);
+	TestTrue(TEXT("In a strike's flight again"), EndedMove->IsInStrikeFlight());
+	EndedMove->DisableMovement();
+	TestFalse(TEXT("The movement off: the flight is over"), EndedMove->IsInStrikeFlight());
+
+	// After a strike's flight landed, an ordinary fall is braked again.
+	EndedMove->SetMovementMode(MOVE_Walking);
+	TestTrue(TEXT("Pushed a third time"), UCGFCombatStatics::StrikeActor(Ended, MakeStrike(Attacker, 0.f, FVector(300.0, 0.0, 200.0))).bPushed);
+	const FFlight Landed = WatchFlight(W.World, Ended, Ended->GetActorLocation());
+	TestTrue(TEXT("It landed"), Landed.AirFrames > 0);
+	EndedMove->SetMovementMode(MOVE_Falling);
+	EndedMove->Velocity = FVector(600.0, 0.0, 0.0);
+	TickMovement(Ended);
+	TestEqual(TEXT("A fall after the landed flight is braked a frame's worth"), EndedMove->Velocity.X, 600.0 * Braked, 1.0);
 	return true;
 }
 
