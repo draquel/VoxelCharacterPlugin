@@ -155,6 +155,13 @@ public:
 	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|Combat")
 	bool IsKnockedDown() const { return KnockDown.bDown; }
 
+	/**
+	 * Whether the hurt being applied now comes with a strike's push (inside ReceiveStrike, server only): the montage
+	 * component plays no flinch for it, whose root motion would take the push's place (G545).
+	 * @return True while a strike with a push is applying its damage.
+	 */
+	bool IsTakingStrikePush() const { return !PendingStrikePush.IsNearlyZero(); }
+
 	/** The side the push that knocked this combatant down came from (Front when it is not down). */
 	EVCHitDirection GetKnockDownSide() const { return KnockDown.Side; }
 

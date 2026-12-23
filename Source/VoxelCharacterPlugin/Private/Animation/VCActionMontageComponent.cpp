@@ -832,6 +832,12 @@ void UVCActionMontageComponent::HandleDamaged(const FCGFDamageContext& Context)
 	{
 		return;
 	}
+	// A strike that pushes (a car's, P5c-M): the push and, from its mark, the fall are the reaction. A flinch's root
+	// motion would replace the launch's velocity along the ground with its own step (G545).
+	if (Combat->IsTakingStrikePush())
+	{
+		return;
+	}
 	// A hit on the guard shakes the shield instead (D94); a guard it broke staggers already (UVCBlockAbility::BreakGuard).
 	if (Context.ContextTags.HasTagExact(CGFGameplayTags::Damage_Blocked))
 	{
