@@ -56,6 +56,7 @@
 #include "Testing/CGFTestGameInstance.h"
 #include "Types/CGFEquipmentTypes.h"
 #include "EngineUtils.h"
+#include "UObject/StrongObjectPtr.h"
 #endif
 
 // ---------------------------------------------------------------------------
@@ -518,8 +519,8 @@ bool FVCStrike_NoDamageOnlyPushes::RunTest(const FString& Parameters)
 	int32 DamagedEvents = 0;
 	Target->GetAbilitySystemComponent()->GenericGameplayEventCallbacks.FindOrAdd(CGFGameplayTags::Event_Combat_Damaged)
 		.AddLambda([&DamagedEvents](const FGameplayEventData*) { ++DamagedEvents; });
-	UVCStrikeTestDamageListener* Listener = NewObject<UVCStrikeTestDamageListener>();
-	Target->CombatComponent->OnDamaged.AddDynamic(Listener, &UVCStrikeTestDamageListener::HandleDamaged);
+	const TStrongObjectPtr<UVCStrikeTestDamageListener> Listener(NewObject<UVCStrikeTestDamageListener>()); // held for the test (G547)
+	Target->CombatComponent->OnDamaged.AddDynamic(Listener.Get(), &UVCStrikeTestDamageListener::HandleDamaged);
 
 	const FCGFStrikeResult Result = UCGFCombatStatics::StrikeActor(Target, MakeStrike(Attacker, 0.f, StrikePush));
 	TestEqual(TEXT("Applied"), ResultName(Result.Damage), ResultName(ECGFDamageResult::Applied));
