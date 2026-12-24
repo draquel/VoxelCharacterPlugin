@@ -196,7 +196,11 @@ namespace VCStrikeDownHelpers
 		UAnimMontage* Montage = NewObject<UAnimMontage>(GetTransientPackage());
 		Montage->SetCompositeLength(Length);
 		// One section over the whole, as every authored montage has: with none, a montage stops on its first advance.
-		Montage->AddAnimCompositeSection(TEXT("Default"), 0.f);
+		// By hand: AddAnimCompositeSection is editor-only, and the Game target compiles this file too
+		FCompositeSection Section;
+		Section.SectionName = TEXT("Default");
+		Section.Link(Montage, 0.f);
+		Montage->CompositeSections.Add(Section);
 		if (bBody)
 		{
 			USkeletalMesh* Cube = LoadObject<USkeletalMesh>(nullptr, TEXT("/Engine/EngineMeshes/SkeletalCube.SkeletalCube"));
