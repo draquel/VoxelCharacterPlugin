@@ -1436,7 +1436,8 @@ void UVCMovementComponent::PhysSwimming(float DeltaTime, int32 Iterations)
 
 FVector UVCMovementComponent::ComputeSwimCurrent(const FVoxelWaterSample& Water, float Factor, float ReachAbove)
 {
-	if (Factor <= 0.f || !Water.bWater || Water.Kind != EVoxelWaterBodyKind::Reach || Water.Depth < -static_cast<double>(FMath::Max(ReachAbove, 0.f)))
+	// A steep stretch of a reach (a brook down a ravine's wall, FVoxelWaterSample::bSteep, D238) carries no one.
+	if (Factor <= 0.f || !Water.bWater || Water.bSteep || Water.Kind != EVoxelWaterBodyKind::Reach || Water.Depth < -static_cast<double>(FMath::Max(ReachAbove, 0.f)))
 	{
 		return FVector::ZeroVector;
 	}

@@ -93,6 +93,16 @@ void AVCPlayerController::Server_RequestVoxelModification_Implementation(const F
 		return;
 	}
 
+	// A dig or a place whose voxel is under the world's floor changes nothing and is reported as blocked, by the predicate
+	// the client asks before it sends (D228). The edit manager also refuses each voxel of a brush that reaches under it.
+	if (IsVoxelUnderWorldFloor(ChunkMgr, VoxelCoord))
+	{
+		UE_LOG(LogVoxelCharacter, Verbose, TEXT("Server_RequestVoxelModification: refused an edit at [%d,%d,%d]: under the world's floor"),
+			VoxelCoord.X, VoxelCoord.Y, VoxelCoord.Z);
+		Client_NotifyVoxelEditBlocked(1);
+		return;
+	}
+
 	if (ModType == EVCVoxelModificationType::Destroy)
 	{
 		// A cubic world with break times breaks a block only through the timed path (UVCBlockInteractionComponent,
@@ -214,6 +224,18 @@ bool AVCPlayerController::IsVoxelInEditReach(const FVector& PawnLocation, const 
 	}
 	const FVector VoxelWorldPos = VoxelCornerWorld(Config, VoxelCoord);
 	return FVector::Dist(PawnLocation, VoxelWorldPos) <= EditReach;
+}
+
+bool AVCPlayerController::IsVoxelUnderWorldFloor(const UVoxelChunkManager* ChunkManager, const FIntVector& VoxelCoord)
+{
+	const UVoxelWorldConfiguration* Config = ChunkManager ? ChunkManager->GetConfiguration() : nullptr;
+	const UVoxelEditManager* EditMgr = ChunkManager ? ChunkManager->GetEditManager() : nullptr;
+	if (!Config || !EditMgr)
+	{
+		return false;
+	}
+	// The voxel's centre, where the edit manager places the voxel's edits (its LocalToWorldPos)
+	return EditMgr->IsUnderWorldFloor(BlockCentreWorld(Config, VoxelCoord));
 }
 
 bool AVCPlayerController::WouldPlaceTrapPawn(const UWorld* World, const UVoxelWorldConfiguration* Config, const FIntVector& VoxelCoord)
@@ -604,6 +626,11 @@ void AVCPlayerController::Client_ShowToast_Implementation(const FText& Text, flo
 }
 
 void AVCPlayerController::Client_NotifyVoxelEditBlocked_Implementation(int32 RejectedVoxelCount)
+{
+	NotifyVoxelEditBlocked(RejectedVoxelCount);
+}
+
+void AVCPlayerController::NotifyVoxelEditBlocked(int32 RejectedVoxelCount)
 {
 	OnVoxelEditBlocked.Broadcast(RejectedVoxelCount);
 

@@ -7,7 +7,14 @@
 #include "AIController.h"
 #include "Camera/VCUnderwaterPostProcess.h"
 #include "Components/BoxComponent.h"
+#include "Engine/CollisionProfile.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "GameFramework/Pawn.h"
+#include "VoxelScatterRenderer.h"
 #include "Components/PostProcessComponent.h"
 #include "Core/VCCharacterBase.h"
 #include "Core/VCPlayerController.h"
@@ -409,6 +416,140 @@ bool FVCTerrain_PlaceAfterPossession::RunTest(const FString& Parameters)
 	TestNotEqual(TEXT("Placed: it moves again"), static_cast<int32>(Alone->GetCharacterMovement()->MovementMode.GetValue()),
 		static_cast<int32>(MOVE_None));
 	W.World->EndPlay(EEndPlayReason::Quit); // the world began play (NotifyBeginPlay)
+	return true;
+}
+
+// ---------------------------------------------------------------------------
+// G480: a spawn stands on the ground, not on a tree or a body. The spawn's ground trace (FVCTerrainQueryHelper::
+// TraceSpawnGround) skips the scatter's components (they carry its tag), skeletal meshes and anything a pawn owns, and
+// keeps a structure's floor, instanced or not (a dungeon's tiles are instanced). A skeletal mesh without a physics asset
+// blocks nothing in a test world, so the body in the trace cases is a blocking box a pawn owns.
+// ---------------------------------------------------------------------------
+
+namespace VCSpawnGroundTestHelpers
+{
+	/** A blocking box (BlockAll) with its top at TopZ, 100 uu wide, owned by an actor of ActorClass; optionally tagged as scatter. */
+	UPrimitiveComponent* MakeBlock(UWorld* World, UClass* ActorClass, double TopZ, bool bScatterTag)
+	{
+		AActor* Owner = World->SpawnActor<AActor>(ActorClass, FTransform(FVector(0.0, 0.0, TopZ - 50.0)));
+		UBoxComponent* Box = NewObject<UBoxComponent>(Owner);
+		Box->SetBoxExtent(FVector(50.0, 50.0, 50.0));
+		Box->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		Owner->SetRootComponent(Box);
+		Box->RegisterComponent();
+		if (bScatterTag)
+		{
+			Box->ComponentTags.Add(UVoxelScatterRenderer::GetScatterComponentTag());
+		}
+		Box->SetWorldLocation(FVector(0.0, 0.0, TopZ - 50.0));
+		return Box;
+	}
+
+	/** A blocking static mesh cube scaled to a wide slab 100 uu thick with its top at TopZ (plain, or instanced when bInstanced). */
+	UPrimitiveComponent* MakeSlab(UWorld* World, double TopZ, bool bInstanced)
+	{
+		UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+		if (!Cube)
+		{
+			return nullptr;
+		}
+		AActor* Owner = World->SpawnActor<AActor>();
+		const FVector Scale(100.0, 100.0, 1.0);
+		const FVector Centre(0.0, 0.0, TopZ - 50.0);
+		UStaticMeshComponent* Slab = bInstanced
+			? NewObject<UInstancedStaticMeshComponent>(Owner)
+			: NewObject<UStaticMeshComponent>(Owner);
+		Slab->SetStaticMesh(Cube);
+		Slab->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		Owner->SetRootComponent(Slab);
+		if (bInstanced)
+		{
+			Slab->RegisterComponent();
+			Cast<UInstancedStaticMeshComponent>(Slab)->AddInstance(FTransform(FRotator::ZeroRotator, Centre, Scale), /*bWorldSpace=*/true);
+		}
+		else
+		{
+			Slab->SetWorldScale3D(Scale);
+			Slab->SetWorldLocation(Centre);
+			Slab->RegisterComponent();
+		}
+		return Slab;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCTerrain_SpawnGround, "VoxelCharacter.Terrain.SpawnGround", VC_TERRAIN_FLAGS)
+bool FVCTerrain_SpawnGround::RunTest(const FString& Parameters)
+{
+	using namespace VCSpawnGroundTestHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCSpawnGroundWorld"), /*bDestroyActorsFirst=*/true);
+	UWorld* World = W.World;
+	const FVector Start(0.0, 0.0, 5000.0);
+	const FVector End(0.0, 0.0, -1000.0);
+
+	// --- IsSpawnGround, asserted on the component itself ---
+	UPrimitiveComponent* Tagged = MakeBlock(World, AActor::StaticClass(), 5000.0, /*bScatterTag=*/true);
+	UPrimitiveComponent* BodyBox = MakeBlock(World, APawn::StaticClass(), 5000.0, /*bScatterTag=*/false);
+	UPrimitiveComponent* StructureISM = MakeSlab(World, 5000.0, /*bInstanced=*/true);
+	AActor* BodyOwner = World->SpawnActor<AActor>();
+	USkeletalMeshComponent* Skeletal = NewObject<USkeletalMeshComponent>(BodyOwner);
+	BodyOwner->SetRootComponent(Skeletal);
+	if (!TestNotNull(TEXT("The test mesh and boxes exist"), StructureISM) || !TestNotNull(TEXT("A tagged box"), Tagged) || !TestNotNull(TEXT("A pawn's box"), BodyBox))
+	{
+		return false;
+	}
+	TestFalse(TEXT("A component with the scatter's tag is not ground"), FVCTerrainQueryHelper::IsSpawnGround(Tagged));
+	TestTrue(TEXT("An instanced mesh without the tag is ground (a dungeon's tiles are instanced)"), FVCTerrainQueryHelper::IsSpawnGround(StructureISM));
+	TestFalse(TEXT("A skeletal mesh component is not ground"), FVCTerrainQueryHelper::IsSpawnGround(Skeletal));
+	TestFalse(TEXT("A component a pawn owns is not ground"), FVCTerrainQueryHelper::IsSpawnGround(BodyBox));
+	TestFalse(TEXT("Null is not ground"), FVCTerrainQueryHelper::IsSpawnGround(nullptr));
+	// the probes are out of the way of the trace cases
+	Tagged->GetOwner()->Destroy();
+	BodyBox->GetOwner()->Destroy();
+	StructureISM->GetOwner()->Destroy();
+
+	// --- The trace: the floor at Z 0, a tree at 800 over it, a body lying on it ---
+	UPrimitiveComponent* Floor = MakeSlab(World, 0.0, /*bInstanced=*/false);
+	UPrimitiveComponent* Tree = MakeBlock(World, AActor::StaticClass(), 900.0, true);
+	UPrimitiveComponent* Body = MakeBlock(World, APawn::StaticClass(), 100.0, false);
+	if (!TestNotNull(TEXT("The floor"), Floor) || !TestNotNull(TEXT("The tree"), Tree) || !TestNotNull(TEXT("The body"), Body))
+	{
+		return false;
+	}
+	FHitResult Hit;
+	TestTrue(TEXT("From above: the ground is found"), FVCTerrainQueryHelper::TraceSpawnGround(World, Start, End, 50.f, Hit));
+	TestTrue(TEXT("... it is the floor, the tree and the body skipped"), Hit.GetComponent() == Floor);
+	TestTrue(TEXT("... at the floor's top"), FMath::IsNearlyEqual(Hit.ImpactPoint.Z, 0.0, 2.0));
+	TestTrue(TEXT("A line trace finds the same floor"), FVCTerrainQueryHelper::TraceSpawnGround(World, Start, End, 0.f, Hit) && Hit.GetComponent() == Floor);
+
+	// A structure's floor 300 over the floor is ground: a plain static mesh, and an instanced one (a dungeon's tile)
+	UPrimitiveComponent* Platform = MakeSlab(World, 300.0, /*bInstanced=*/false);
+	TestTrue(TEXT("A plain static mesh platform is returned"), FVCTerrainQueryHelper::TraceSpawnGround(World, Start, End, 50.f, Hit)
+		&& Hit.GetComponent() == Platform && FMath::IsNearlyEqual(Hit.ImpactPoint.Z, 300.0, 2.0));
+	Platform->GetOwner()->Destroy();
+	UPrimitiveComponent* TileISM = MakeSlab(World, 300.0, /*bInstanced=*/true);
+	TestTrue(TEXT("An instanced floor without the tag is returned"), FVCTerrainQueryHelper::TraceSpawnGround(World, Start, End, 50.f, Hit)
+		&& Hit.GetComponent() == TileISM && FMath::IsNearlyEqual(Hit.ImpactPoint.Z, 300.0, 2.0));
+	TileISM->GetOwner()->Destroy();
+
+	// With the floor removed only the tree and the body are left: nothing is ground
+	Floor->GetOwner()->Destroy();
+	TestFalse(TEXT("With the floor removed: false"), FVCTerrainQueryHelper::TraceSpawnGround(World, Start, End, 50.f, Hit));
+	Tree->GetOwner()->Destroy();
+	Body->GetOwner()->Destroy();
+
+	// The cap: eight tagged components over the floor are skipped, nine are not
+	UPrimitiveComponent* Floor2 = MakeSlab(World, 0.0, false);
+	TArray<AActor*> Stack;
+	for (int32 i = 0; i < 8; ++i)
+	{
+		Stack.Add(MakeBlock(World, AActor::StaticClass(), 400.0 + 150.0 * i, true)->GetOwner());
+	}
+	TestTrue(TEXT("Eight skipped components: the floor under them is found"),
+		FVCTerrainQueryHelper::TraceSpawnGround(World, Start, End, 50.f, Hit) && Hit.GetComponent() == Floor2);
+	Stack.Add(MakeBlock(World, AActor::StaticClass(), 400.0 + 150.0 * 8, true)->GetOwner());
+	TestFalse(TEXT("Nine stacked: false at the cap of 8"), FVCTerrainQueryHelper::TraceSpawnGround(World, Start, End, 50.f, Hit));
+	TestTrue(TEXT("... a higher cap finds the floor"), FVCTerrainQueryHelper::TraceSpawnGround(World, Start, End, 50.f, Hit, 9) && Hit.GetComponent() == Floor2);
+	TestFalse(TEXT("No world: false"), FVCTerrainQueryHelper::TraceSpawnGround(nullptr, Start, End, 50.f, Hit));
 	return true;
 }
 

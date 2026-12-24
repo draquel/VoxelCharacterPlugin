@@ -1,6 +1,6 @@
 # Character System
 
-> State as of 2026-11-02 (code review CR5); what a dedicated server loads of a player as of 2026-12-01 (G321); NPCs' path searches as of 2026-11-24 (G281); the graph nodes' module as of 2026-11-27 (G284, D197, D200); Water as of 2026-11-13 (the water plan's W1); the current as of 2026-11-15 (the hydrology plan's H6); struck, pushed and knocked down as of 2026-12-22 (the vehicle plan's P5c). Terms: `Documentation/GLOSSARY.md`.
+> State as of 2026-11-02 (code review CR5); what a dedicated server loads of a player as of 2026-12-01 (G321); NPCs' path searches as of 2026-11-24 (G281); the graph nodes' module as of 2026-11-27 (G284, D197, D200); Water as of 2026-11-13 (the water plan's W1); the current as of 2026-11-15 (the hydrology plan's H6); a dig or a place under a world's floor as of 2026-12-16 (the terrain variety plan's T5c); struck, pushed and knocked down as of 2026-12-22 (the vehicle plan's P5c). Terms: `Documentation/GLOSSARY.md`.
 
 VoxelCharacterPlugin is the player and NPC layer of the project: the character, its controller, player state and game
 mode, the movement component and camera, input, combat on GAS, NPC AI, surface gameplay (dig, place, chop, rest, craft)
@@ -22,7 +22,7 @@ Paths are under `Source/VoxelCharacterPlugin/Public/` (headers) and `Private/` (
 | Core | `AVCCharacterBase` | The player pawn: components, view mode, input, the primary-action chain, voxel edit targets, the terrain wait, leaving the world, surface gameplay. Implements `IAbilitySystemInterface` (a pass-through to the player state), `ICGFInventoryInterface`, `ICGFLightBearerInterface` and `IVCAnimatedCharacter` |
 | Core | `AVCPlayerController` | HUD and panels, the click-to-move item state machine, the voxel edit server path, gathering, chopping, rest and crafting RPCs, rotation in the gravity frame |
 | Core | `AVCPlayerState` | Hosts the ASC and both attribute sets; item snapshot across death, progression, rest point, save state; the player's appearance (replicated; the player's own choice saved) |
-| Core | `AVCGameModeBase` | Respawn (`RespawnPolicy`, `RespawnDelay`), the corpse kept per player (`bKeepCorpse`), log-in / log-out events, save requests; the players' appearance on its map (`PlayerAppearance`); each player's own spawn place (`PlayerSpawnSpacing`, G244) |
+| Core | `AVCGameModeBase` | Respawn (`RespawnPolicy`, `RespawnDelay`), the corpse kept per player (`bKeepCorpse`), log-in / log-out events, save requests; the players' appearance on its map (`PlayerAppearance`); each player's own spawn place (`PlayerSpawnSpacing`, G244); the starting items given once per player (`StartingItems`, G406) |
 | Core | `AVCNPCCharacterBase` | NPC pawn with its own ASC and attribute sets, behaviour and temperament, a floating health bar (`UVCNPCHealthBarWidget`), a skeletal body within the animation budget, the item it holds (`HeldItem`) and an animal's locomotion (`LocomotionAnimSet`); implements `IVCAnimatedCharacter` |
 | Core | `UVCCharacterAttributeSet` | Health, Stamina, Breath (each with a max), MoveSpeedMultiplier, MiningSpeed, InteractionRange, IncomingDamage (meta) |
 | Core | `UVCAnimInstance`, `IVCAnimatedCharacter` | The anim instance of the player and the NPCs, every value in the gravity frame (Animation, below); the interface it reads a character's view mode, action set and combat state through |
@@ -41,7 +41,7 @@ Paths are under `Source/VoxelCharacterPlugin/Public/` (headers) and `Private/` (
 | Core | `VCTypes.h`, `VCGameplayTags.h` | `EVCViewMode`, `EVCSurfaceType`, `EVCVoxelModificationType`, `EVCOutOfHealthPolicy`, `EVCNPCBehavior`, `EVCNPCTemperament`, `EVCRespawnPolicy`, `FVCTerrainContext`, `FVCEquipmentSocketMapping`, `FVCItemSnapshot`, `FVCProgressionStats`, `FVCPlayerSaveState`; the native tags |
 | Movement | `UVCMovementComponent` | Voxel-aware character movement (players and NPCs): terrain context, swimming, sprint, planet gravity, block steps, embed resolve, world-edge push-back, debug flight |
 | Movement | `FVCGravityFrame` | Conversions between world space and the gravity frame |
-| Movement | `FVCTerrainQueryHelper` | Static terrain queries: `QueryTerrainContext`, `IsPositionUnderwater`, `SampleWaterSurface` (the world's sample of the water over a position, `UVoxelChunkManager::SampleWater`: the depth under the surface of the sea, the lake or the river reach there and its up, and whether water is there: what a view or an effect at the surface needs), `FindSpawnablePosition` and the pure spawn searches |
+| Movement | `FVCTerrainQueryHelper` | Static terrain queries: `QueryTerrainContext`, `IsPositionUnderwater`, `SampleWaterSurface` (the world's sample of the water over a position, `UVoxelChunkManager::SampleWater`: the depth under the surface of the sea, the lake or the river reach there and its up, and whether water is there: what a view or an effect at the surface needs), `FindSpawnablePosition` and the pure spawn searches, `IsSpawnGround` and `TraceSpawnGround` (the spawn's ground trace, skipping a tree and a body, G480) |
 | Camera | `UVCCameraManager`, `UVCCameraModeBase`, `UVCFirstPersonCameraMode`, `UVCThirdPersonCameraMode` | The camera mode stack and its blend; third-person collision against voxel terrain; the block-step ease |
 | Camera | `UVCUnderwaterPostProcess` | The local player's view under water: the waterline, a tint and a fog by scene depth from a post-process material, a vignette and bloom, a loop; on that player's pawn only (Water, below) |
 | Effects | `UVCWaterEffectsComponent` | A character's splash, wake and their sounds at the water's surface, from its own movement mode on every machine but a dedicated server (Water, below) |
@@ -373,7 +373,17 @@ Hold to draw, release to shoot; the server measures the draw, uses the arrow and
   prop; unhit it goes after `FlightLifetime` (10 s). A shooter gone before the hit: the faction it had at the launch
   decides. `UVCArrowMovementComponent` is the engine's projectile movement with gravity replaced on a planet by the pull
   toward the centre from where the arrow is, read every forced 1/60 s substep; below the generated surface in a chunk with
-  no cooked collision it stops at that surface. **The wind** (D83, with WorldWeatherPlugin, `WITH_WORLD_WEATHER`): every
+  no cooked collision it stops at that surface. On a world with VoxelWorlds' 3D relief (`HasGeneratedRelief`) the
+  column's top is not the ground (an overhang's roof has air under it, a cliff's face stands over the height), so there
+  the arrow asks whether the generated voxel is solid (`IsUnderGeneratedGround`) along the tick's path, a voxel a step
+  from its start, at most 16 samples a tick (a longer step on a longer path; only on a relief world or one with cave
+  entrances), and stops where the path first entered the ground (`UVCArrowMovementComponent::FindEntryPoint`, a bisection between the last sample in
+  air and the first in ground; the terrain variety plan's T2b), so a roof thinner than a tick's travel stops it. On a
+  world with cave entrances (`GetCaveEntrances` is set) the arrow reads the generated voxel the same way, as on a world
+  with the relief: a tunnel's mouth is air under the generated height, so an arrow flies into a tunnel whose cells are
+  stored and stops at the rock beside it (test `VoxelCharacter.Combat.Arrow.UncookedCaveEntrance`). Tests
+  `VoxelCharacter.Combat.Arrow.UncookedRelief`, `.ThinRoof`, `.UncookedPlain` and `.EntryPoint`; shots `t2b_arrow_overhang_side.png` and `t2b_arrow_hollow_close.png` in the project's
+  `Documentation/TerrainVariety/`. **The wind** (D83, with WorldWeatherPlugin, `WITH_WORLD_WEATHER`): every
   `WindSampleInterval` (0.1 s) the arrow reads the weather's wind where it is times the exposure there (none under
   shelter); across its launch heading in the local horizontal its speed takes the cross wind's at `WindResponse` (0.4)
   a second, so it drifts downwind and never faster than the wind, while a head or tail wind and the vertical are left
@@ -718,6 +728,18 @@ re-mesh).
   is carried: a wading pawn is not, a floating item rests over the column it was dropped in, and a dead body is held
   to the column it met the water in. A copy of another player's pawn follows the positions the server sends; its
   velocity is the swimmer's own, without the river's.
+- **A steep stretch** (the terrain variety plan's T4c, D238). Where a brook comes down a ravine's wall its surface
+  falls as a sheet, and the voxel world's sample there is steep (`FVoxelWaterSample::bSteep`: a reach made with the
+  steep mark whose surface falls more steeply than `FVoxelWaterReach::SteepSlope`; `WATER_SYSTEM.md`, "Brooks at a
+  ravine"). The game layer takes it for no water: `FVCTerrainQueryHelper::IsPositionUnderwater` answers no, so a swimmer
+  that comes to it stops swimming and walks or falls as on dry ground; `ComputeSwimCurrent` gives it no current; and
+  `SampleWaterSurface` answers a sample with no water, so it lifts no item and no body (the water effects still play an
+  exit splash at the lip). Every other
+  water is as before. On the plan's T4 candidate the swimmer coming down a ravine brook stops at the lip and walks off
+  under its input, and an item dropped there rests on the water above the rim or on the rock below (the plan's section
+  9). Tests `VoxelCharacter.Water.Steep.Rule` (the pure rule) and `.Plane` (a streamed plane with a reach falling 0.5 a
+  unit and one falling 2: under water, swimming, the current and the framework's sample in the gentle one, none of them
+  in the steep one, and an item floating in the first alone).
 - **Sprint and crouch.** `SetSprinting` (a saved-move flag, so clients predict it) spends stamina; regeneration waits
   `StaminaRegenDelay`. With the gait table on (players) the sprint row sets the speed; with it off (NPCs) the sprint is
   the walk times `SprintSpeedMultiplier`. Crouch is a slow walk. `SetWalking` (a third saved-move flag) asks for the walk
@@ -1673,6 +1695,21 @@ corner), refuses a place whose voxel cube overlaps any pawn (`WouldPlaceTrapPawn
 block") and edits: a cubic world one full-strength cube brush per block, a smooth world the density brushes. A dig that
 removed voxels pays the gather table (`GatherFromVoxel`).
 
+**Under a world's floor** (the terrain variety plan's T5c, D228; VoxelWorlds' `EDIT_LAYER.md`, "A player's edit under
+the floor"). On a world with an underground depth a dig or a place whose voxel's centre is under the floor is refused
+by one static predicate both sides call, `AVCPlayerController::IsVoxelUnderWorldFloor` (the chunk manager's edit
+manager, which both sides set from the configuration they load; D-CR16). The client asks it before it sends (the dig
+in `AVCCharacterBase::PressPrimaryAction`, the place in `PressSecondaryAction`): a target under the floor is not sent,
+plays no animation and raises the blocked notice at once (`NotifyVoxelEditBlocked`). The server asks it after the reach
+check and refuses the whole request with `Client_NotifyVoxelEditBlocked(1)`. A brush whose target is over the floor and
+whose lower part is under it is applied, and the edit manager trims the voxels under the floor and reports their count
+through the same notice. The notice broadcasts `OnVoxelEditBlocked` and, with `bShowEditBlockedMessage`, shows "This
+area is protected." as an on-screen debug message, which a shipping build does not draw and nothing in the project
+binds (G402). `DigVoxelAt` called directly (`vox.Dig`, a timed block break) gets no whole-request check: the edit
+manager trims its voxels. On a world at a depth of 0 the predicate is false everywhere. Test `VoxelCharacter.Edit.Floor`
+(headless, where the server's call runs on the same machine, so the client's refusal and the server's look the same;
+seen apart on a dedicated server, the plan's section 9).
+
 **Block feedback and timed breaking** (cubic worlds; D31-D34). `UVCBlockInteractionComponent`
 (`AVCCharacterBase::BlockInteraction`) on the locally controlled player outlines the block a dig would break and draws
 a ghost of the block a place would add, red where the server would refuse it, with its own `ULineBatchComponent`.
@@ -1715,7 +1752,17 @@ A pawn spawns frozen (`FreezeForTerrainWait`: no movement, no collision) until t
    world), and the chunk half a chunk under it along local down, in every kind of world (G84, 2026-11-02: a heightmap
    pawn in the lower half of its chunk stands on the layer below and was released before that chunk had collision).
    Test `VoxelCharacter.Terrain.WaitChunkUnderFeet`.
-3. `PlaceOnTerrainAndResume` traces along local up for the surface, stands the pawn upright and restores movement.
+3. `PlaceOnTerrainAndResume` traces along local up for the surface (`FVCTerrainQueryHelper::TraceSpawnGround`: a sphere
+   sweep, then a line, on the world-static channel with pawns ignored), stands the pawn upright and restores movement.
+   The trace stops on the ground, not on what stands on it (G480, 2026-12-22): a hit that is not `IsSpawnGround` is
+   skipped (logged by name) and the trace goes on from the same start, at most eight times, then it counts as a miss. Not
+   ground: a component with the scatter's tag (`UVoxelScatterRenderer::GetScatterComponentTag`, set on every component
+   the scatter makes: a tree's HISM and its capsules), a skeletal mesh component (a corpse, which a respawn at the
+   death location lands on) and any component a pawn owns. A structure's floor is ground, instanced or not: a dungeon's
+   tiles are instanced, and a player who dies on a POI's platform comes back on it. Before this a respawn stood the pawn
+   on a spruce 8 m over the terrain, or on its own corpse. The exact-location resume (a load from a saved position)
+   keeps its own probe, which must find dungeon floors, and `vox.TP`'s settle takes the same trace. Test
+   `VoxelCharacter.Terrain.SpawnGround`.
 
 **Each machine waits for its own ground (G205).** Every machine that has the pawn runs the wait in its own world, since
 each cooks its own collision: the server, the owning client and the other clients. Two rules keep the frozen pawn from
@@ -1777,6 +1824,36 @@ when a pawn ends more than 600 uu from the start, or two players' pawns end with
 
 `AVCPlayerState::PendingSpawnTransform` (a loaded save) puts a player back where they stood; the wait then settles the
 height. `AVCGameModeBase` parks the world-item pool at the planet centre once the voxel world is up.
+
+**Starting items (G406).** `AVCGameModeBase::StartingItems` (`FVCStartingItem`: an item definition's asset name, matched
+whole, and a count; empty by default) goes into a new player's bag, none equipped, once per player: the server's
+`AVCCharacterBase::ApplyPossessionItemsAndVitals` calls `AVCGameModeBase::GiveStartingItems` after
+`RestoreItemSnapshotFromPlayerState` and before the saved vitals, and the player state records the gift
+(`AVCPlayerState::bStartingItemsGiven`, server only, not replicated). `PossessedBy` runs it when the pawn has begun play;
+a pawn possessed before play began (the first spawn of a PIE session, a listen host's, a standalone game's) has a bag
+with no slots yet (`UInventoryComponent` makes them in its `BeginPlay`), so the pawn's own `BeginPlay` runs it, after
+its components began play. A line the bag has no room for is owed: the gift is not recorded, the lines given are
+(`AVCPlayerState::StartingItemsGivenLines`, saved as `FVCPlayerSaveState::StartingItemsGivenLines`), and a later
+possession gives only the lines still missing. A respawned avatar keeps the
+same player state, so it gets none; the record is saved with the player (`FVCPlayerSaveState::bStartingItemsGiven`, in
+the document by reflection), so a loaded player who was given them gets none. The world save loads on its tick, after
+the first spawn, so the first avatar has had its gift when the player's entry is imported: once an avatar has done its
+possession item work (`AVCPlayerState::bPossessionItemWorkDone`, server only, not saved), the save wins. Its record of
+the gift is taken whole, its bag replaces the avatar's (an empty one too), and `ApplyPendingSaveState` then gives what
+the save still owes: nothing, the whole list for a save from before the record, the missing lines of a partial gift. An
+import before any possession (a login) keeps a gift the session already made (the records are OR-ed). A load command
+during a session is such an import too: the save wins and its bag replaces the avatar's, even when the saved bag is
+empty. A line of the list is identified by its item and its count, so for a player still owed a line a changed count
+is a new line and is given again. A player who reconnects before any save was written gets the list again: the
+login imports only from the save, and the departed entry kept for the next save is dropped (G472). An empty list is a gift too (of nothing). A name the item database lacks gives nothing for its line,
+with a Warning; without the inventory plugin nothing is given. A save from before the record gives the player the list
+once. The engine's `CopyProperties` is not overridden (no saved field of the player state is), so a seamless travel
+carries the record only through the save. Outside Shipping, `vc.StartingItems` (`Name:Count+Name:Count`, for example
+`ID_Tool_Torch:3`; `AVCGameModeBase::ParseStartingItems`) replaces the list when it is not empty. VoxelDemo's game mode
+(`BP_VoxelDemoGameMode`, a Blueprint child of the ThirdPerson pack's `BP_ThirdPersonGameMode`, which derives from
+`AVCGameModeBase`; made by the parent project's `Scripts/setup_demo_gamemode.py`, the terrain variety plan's T6c) lists
+three `ID_Tool_Torch`: on its saved world each player gets three once, alone, with a dedicated server and with a listen
+server, and none after a respawn.
 
 **The start trace (G110).** `log LogVoxelCharacter Verbose` traces each player's start in `AVCGameModeBase`: before and
 after `HandleStartingNewPlayer`, at `RestartPlayer` and at the player start `SpawnDefaultPawnFor` spawns at, one line
@@ -2114,7 +2191,7 @@ and `ToggleVoxelDebug` are on the controller and the character. Every name, defa
 
 `VoxelCharacter.*` in `Private/Tests/` (and `VoxelCharacterAnimGraph`'s `Config.AnimGraphNodeModule`, G284: the module's
 type, the node's class path and its redirect, the two Blueprints holding and compiling the node): AI, Anim, Camera,
-Combat, Config, Cubic, Edit, EditMode, EquipmentLoop, Gather, Island, Map, NearClip, Plane, Planet, Progression, Respawn, Save, Spawn, Terrain, ViewMode, Water, WorldEdge; the weather's `Movement.WindPush`,
+Combat, Config, Cubic, Edit, EditMode, EquipmentLoop, Gather, Island, Map, NearClip, Plane, Planet, Progression, Respawn, Save, Spawn, StartingItems, Terrain, ViewMode, Water, WorldEdge; the weather's `Movement.WindPush`,
 `Movement.WetLevel` and `AI.WeatherHold`; a search over frames' `AI.PathOverFrames` (G281); the bodies' `Appearance.*` (P6), `Anim.CreatureLocomotion` and
 `NPC.BodyBudgetAndHeldItem` (P7); the gait table's `Movement.GaitTable`, `Movement.GaitTableApplied` and
 `Movement.AimTurnEase` (the character refinement plan's C4), a dedicated server's join loads' `ServerJoinLoads.GatherJoinAssets`,

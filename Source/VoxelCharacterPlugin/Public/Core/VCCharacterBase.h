@@ -778,8 +778,8 @@ public:
 	/**
 	 * Server: a save was imported onto the player state while this avatar is already up (the world
 	 * save loads after the first spawn; mid-session loads): drop the items it carries, restore the
-	 * pending snapshot, move to the pending spawn transform (waiting for terrain collision there like
-	 * a fresh spawn) and apply the pending vitals (feature 9).
+	 * pending snapshot, give the starting items the save still owes (G406), move to the pending spawn
+	 * transform (waiting for terrain collision there like a fresh spawn) and apply the pending vitals (feature 9).
 	 */
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "VoxelCharacter|Items")
 	void ApplyPendingSaveState();
@@ -1783,6 +1783,16 @@ protected:
 #endif
 
 private:
+	/**
+	 * Server: the item work of a possession, once the bag has its slots: restore the player state's item snapshot, give the
+	 * game mode's starting items, apply the saved vitals (in that order: equipment stats are in before the vitals). Run by
+	 * PossessedBy, or by BeginPlay for a pawn possessed before play began (G406).
+	 */
+	void ApplyPossessionItemsAndVitals();
+
+	/** A possession before play began left ApplyPossessionItemsAndVitals to BeginPlay. Server state, not replicated, not saved. */
+	bool bPossessionItemsAndVitalsOwed = false;
+
 	friend struct FVCSeatTestAccess;
 
 	/** The seat this character sits in (D298). Set and cleared on the server; a client applies or undoes the seat when it arrives. */
