@@ -25,6 +25,8 @@ UVCDodgeAbility::UVCDodgeAbility()
 
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Dead);
 	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Downed);
+	ActivationBlockedTags.AddTag(CGFGameplayTags::State_KnockedDown);
+	ActivationBlockedTags.AddTag(CGFGameplayTags::State_Seated); // nobody fights from a seat (D295)
 }
 
 float UVCDodgeAbility::GetStaminaCost(EVCMoveKind Kind) const
@@ -77,7 +79,8 @@ bool UVCDodgeAbility::CanStartMove(const AActor* Avatar, EVCMoveKind Kind, int32
 	{
 		Refused = TEXT("not on the ground");
 	}
-	else if (ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Dead) || ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Downed))
+	else if (ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Dead) || ASC->HasMatchingGameplayTag(CGFGameplayTags::State_Downed)
+		|| ASC->HasMatchingGameplayTag(CGFGameplayTags::State_KnockedDown))
 	{
 		Refused = TEXT("dead or down");
 	}

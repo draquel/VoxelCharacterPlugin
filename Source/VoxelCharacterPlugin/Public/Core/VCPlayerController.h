@@ -6,12 +6,15 @@
 #include "GameFramework/PlayerController.h"
 #include "GameplayTagContainer.h"
 #include "Core/VCTypes.h"
+#include "Types/CGFCommonEnums.h"
 #include "VCPlayerController.generated.h"
 
 class UVCInputConfig;
+enum class EVCSeatAction : uint8;
 class UInputMappingContext;
 class UUserWidget;
 class UInventoryComponent;
+class UContainerComponent;
 class UItemCursorWidget;
 class UEquipmentManagerComponent;
 class UVCMinimapWidget;
@@ -108,6 +111,34 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
 	void CloseCampsiteUI();
 
+	/** Every machine's change of pawn: the controller follows the new pawn's inventory and lets go of the old one's. */
+	virtual void SetPawn(APawn* InPawn) override;
+
+	/**
+	 * Shows the container screen: the container's slots on the left, the player's own inventory on the right, the mouse
+	 * free. Called when the player's inventory is told a container opened to it. The crafting and campsite panels close,
+	 * the plain inventory screen gives way, an item on the cursor is put back. A driver's screen does not open, and the
+	 * server is asked to close the container (D295).
+	 * @param Container the container the server opened to this player
+	 */
+	void OpenContainerUI(UContainerComponent* Container);
+
+	/**
+	 * Hides the container screen and clears an item on the cursor (a mark on the screen, not a moved item).
+	 * @param bTellServer true when the player closes it (the inventory key, Esc): the server is asked to close the
+	 *        container. False when the server already closed it.
+	 */
+	void CloseContainerUI(bool bTellServer);
+
+	/**
+	 * A left click on an inventory slot, as the panels and the hotbar report it: what it does is decided by
+	 * VCItemClicks::Decide and carried out here.
+	 * @param SlotIndex the slot clicked
+	 * @param Inventory the inventory the slot is in: the player's own or the open container's
+	 * @param bShift shift was down (the item goes to the other panel)
+	 */
+	void ClickInventorySlot(int32 SlotIndex, UInventoryComponent* Inventory, bool bShift);
+
 	/** Server -> owning client: show the campsite panel for a rest point the player just used. */
 	UFUNCTION(Client, Reliable)
 	void Client_OpenCampsite(AActor* RestPoint);
@@ -133,6 +164,40 @@ public:
 	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|UI")
 	bool IsCraftingUIOpen() const { return bCraftingOpen; }
 
+	/** @return True while the inventory panels are open. */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|UI")
+	bool IsInventoryUIOpen() const { return bInventoryOpen; }
+
+	/** @return Whether the container screen is open */
+	bool IsContainerUIOpen() const { return bContainerOpen; }
+
+	/** @return The container screen's widget (null before the first container was opened) */
+	UUserWidget* GetContainerWidget() const { return ContainerWidget; }
+
+	/** @return Whether an item is on the cursor */
+	bool IsItemHeld() const { return HeldSourceType != EVCHeldSource::None; }
+
+	/** @return True while the world map is open. */
+	UFUNCTION(BlueprintPure, Category = "VoxelCharacter|UI")
+	bool IsWorldMapUIOpen() const { return bWorldMapOpen; }
+
+	/**
+	 * Show a seated player its seat's line where the interaction prompt falls back to ("Get out", or why not yet).
+	 * @param Text The line; empty hides the prompt
+	 */
+	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
+	void ShowSeatPrompt(const FText& Text);
+
+	/** Shut the panels the pawn's seat does not allow (D295): crafting for anyone seated, the inventory and the map for a driver. */
+	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
+	void CloseSeatRefusedPanels();
+
+	/**
+	 * @param Action A kind of action
+	 * @return Whether the pawn's seat allows it now (AVCCharacterBase::MayDoSeated); true with no pawn of ours
+	 */
+	bool PawnMayDoSeated(EVCSeatAction Action) const;
+
 	/** What digging yields (feature 8). None = digging gives nothing. */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VoxelCharacter|Gather")
 	TObjectPtr<class UVCGatherTable> GatherTable;
@@ -153,9 +218,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
 	void ToggleWorldMapUI();
 
-	/** Show the interaction prompt for the given interactable actor. */
+	/**
+	 * Show the interaction prompt for an interaction point.
+	 * @param InteractionPoint The point: an interactable component of InteractionPlugin (a plain component here, for the
+	 *                         plugin is optional); anything else hides the prompt
+	 */
 	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
-	void ShowInteractionPrompt(AActor* InteractableActor);
+	void ShowInteractionPrompt(UActorComponent* InteractionPoint);
 
 	/** Hide the interaction prompt. */
 	UFUNCTION(BlueprintCallable, Category = "VoxelCharacter|UI")
@@ -181,6 +250,10 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, Category = "VoxelCharacter|UI")
 	TSubclassOf<UUserWidget> ItemCursorWidgetClass;
+
+	/** Override class for the container screen's left panel (None = UVCContainerWidget). */
+	UPROPERTY(EditDefaultsOnly, Category = "VoxelCharacter|UI")
+	TSubclassOf<UUserWidget> ContainerWidgetClass;
 
 	UPROPERTY(EditDefaultsOnly, Category = "VoxelCharacter|UI")
 	TSubclassOf<UUserWidget> MinimapWidgetClass;
@@ -326,8 +399,12 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void SetupInputComponent() override;
 	virtual void OnPossess(APawn* InPawn) override;
-	/** The owning client's side of a possession (remote clients): the view is levelled as in OnPossess. */
+	/**
+	 * The owning machine's side of a possession: the view is levelled as in OnPossess, and the gameplay mapping context is
+	 * added, which OnPossess (the server only) cannot do for a player joined to a server.
+	 */
 	virtual void AcknowledgePossession(APawn* P) override;
 	virtual void OnUnPossess() override;
 	/** Remote players: the engine destroys the pawn here before Logout; the player state keeps its items / transform / vitals first (feature 9). */
@@ -424,6 +501,44 @@ private:
 	bool bWorldMapOpen = false;
 	bool bCraftingOpen = false;
 	bool bCampsiteOpen = false;
+	bool bContainerOpen = false;
+
+	/** The container screen's left panel (UVCContainerWidget). */
+	UPROPERTY()
+	TObjectPtr<UUserWidget> ContainerWidget;
+
+	/** The container the screen shows. */
+	TWeakObjectPtr<UContainerComponent> ShownContainer;
+
+	/** The pawn's own inventory whose events this controller follows (a container opened or closed, a refused request). */
+	TWeakObjectPtr<UInventoryComponent> FollowedInventory;
+
+	/** The held slot is in the container's panel. */
+	bool bHeldInContainer = false;
+
+	/** When the container screen last closed (world seconds): a refusal that arrives just after says "It is closed". */
+	double ContainerClosedAtSeconds = -1.0e9;
+
+	/** Follows the pawn's own inventory, and closes what the pawn before it had open. */
+	void FollowPawnInventory(APawn* InPawn);
+
+	/** The open container's inventory (null: none open). */
+	UInventoryComponent* GetShownContainerInventory() const;
+
+	/** Shows why a move was refused, when there is something to say. */
+	void ShowItemRefusal(EInventoryOperationResult Result);
+
+	/** Esc: closes the container screen. */
+	void HandleEscapePressed();
+
+	UFUNCTION()
+	void HandleContainerOpened(UContainerComponent* Container);
+
+	UFUNCTION()
+	void HandleContainerClosed(UContainerComponent* Container);
+
+	UFUNCTION()
+	void HandleItemOperationFailed(EInventoryOperationResult Result);
 
 	UPROPERTY()
 	TObjectPtr<UUserWidget> CraftingPanelWidget;
@@ -495,10 +610,7 @@ private:
 
 	// --- Click-to-move item management ---
 
-	/** Distinguishes whether the held slot is from inventory or equipment. */
-	enum class EVCHeldSource : uint8 { None, Inventory, Equipment };
-
-	/** Current held source type. */
+	/** Whether the held slot is an inventory's or an equipment slot (EVCHeldSource, VCTypes.h). */
 	EVCHeldSource HeldSourceType = EVCHeldSource::None;
 
 	/** The slot index currently held/grabbed (-1 = nothing held). Inventory source only. */

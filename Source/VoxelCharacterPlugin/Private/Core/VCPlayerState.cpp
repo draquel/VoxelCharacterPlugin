@@ -268,7 +268,7 @@ void AVCPlayerState::ExportSaveState(FVCPlayerSaveState& OutState) const
 		OutState.Inventory = Snapshot.Inventory;
 		OutState.Equipment = Snapshot.Equipment;
 		OutState.bHasLastTransform = true;
-		OutState.LastTransform = Avatar->GetActorTransform();
+		OutState.LastTransform = Avatar->GetSaveTransform();
 		if (AbilitySystemComponent)
 		{
 			OutState.bHasVitals = true;
@@ -309,7 +309,7 @@ void AVCPlayerState::CaptureAvatarState()
 	}
 	Avatar->BuildItemSnapshot(PendingItemSnapshot);
 	bHasPendingItemSnapshot = !PendingItemSnapshot.IsEmpty();
-	LastKnownTransform = Avatar->GetActorTransform();
+	LastKnownTransform = Avatar->GetSaveTransform();
 	bHasLastKnownTransform = true;
 	// A dead avatar (death also unpossesses) must not pin the next spawn to 1 hp: no vitals = full.
 	bHasLastKnownVitals = false;

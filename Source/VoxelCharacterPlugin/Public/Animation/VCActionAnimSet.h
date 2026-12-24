@@ -60,6 +60,13 @@ enum class EVCAnimAction : uint8
 	 * until the release or the charged strike. Variant 1 plays its lowering (the charge given up without a strike).
 	 */
 	Charge,
+	/**
+	 * Thrown down by a strike (vehicle P5c): the fall, its variant the side the push came from (EVCHitDirection). Its
+	 * montage holds its last pose, lying, as a death's does, until the get-up.
+	 */
+	KnockDown,
+	/** Getting up from a knock-down: its variant the side the fall came from (EVCHitDirection), so it starts from that fall's pose. */
+	GetUp,
 };
 
 /** Where a reload takes its arrow from: the variant of EVCAnimAction::Reload (D99). */
@@ -380,6 +387,42 @@ public:
 	TObjectPtr<UAnimMontage> Revive;
 
 	/**
+	 * Thrown down by a strike (vehicle P5c), by the side the push came from: each montage ends lying and holds that pose
+	 * (no auto blend-out, as a death's) until the get-up. An empty side falls back to Front; a set with no Front cannot be
+	 * knocked down (CanKnockDown).
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VoxelCharacter|Animation")
+	FVCDirectionalMontages KnockDown;
+
+	/**
+	 * Getting up from a knock-down, by the side the fall came from: the falls of some sides end face up and of others face
+	 * down, so each side's get-up starts from its own fall's last pose. An empty side falls back to Front, then to Revive.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "VoxelCharacter|Animation")
+	FVCDirectionalMontages GetUp;
+
+	/**
+	 * The knock-down's fall for a side.
+	 * @param Side The side the push came from
+	 * @return That side's montage, Front's when it has none, or null
+	 */
+	UAnimMontage* GetKnockDown(EVCHitDirection Side) const;
+
+	/**
+	 * The get-up from a side's fall.
+	 * @param Side The side the fall came from
+	 * @return That side's montage, else Front's, else Revive, else null
+	 */
+	UAnimMontage* GetGetUp(EVCHitDirection Side) const;
+
+	/**
+	 * Whether a character holding this set can be knocked down: it has a fall and a get-up for the front (every side falls
+	 * back to them).
+	 * @return True when both give a montage for the front
+	 */
+	bool CanKnockDown() const;
+
+	/**
 	 * Whether the off hand grips the main-hand item too (a pickaxe, a two-handed weapon): the anim graph's hand IK puts
 	 * the off wrist at OffHandGrip (character animation P4). The set's clips place the main hand; the grip is where its
 	 * item's handle runs on from there.
@@ -503,7 +546,8 @@ public:
 	/**
 	 * The montage for an action.
 	 * @param Action  The action
-	 * @param Variant The combo index for Attack (wrapped), an EVCHitDirection for HitReact and Death; ignored otherwise
+	 * @param Variant The combo index for Attack (wrapped), an EVCHitDirection for HitReact, Death, Dodge, KnockDown and
+	 *                GetUp; ignored otherwise
 	 * @return The montage, or null when the set has none for the action
 	 */
 	UAnimMontage* GetMontage(EVCAnimAction Action, int32 Variant = 0) const;

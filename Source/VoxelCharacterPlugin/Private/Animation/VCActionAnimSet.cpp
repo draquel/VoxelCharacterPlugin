@@ -41,6 +41,22 @@ UAnimMontage* FVCDirectionalMontages::Get(EVCHitDirection Direction) const
 	return Side ? Side : Front.Get();
 }
 
+UAnimMontage* UVCActionAnimSet::GetKnockDown(EVCHitDirection Side) const
+{
+	return KnockDown.Get(Side);
+}
+
+UAnimMontage* UVCActionAnimSet::GetGetUp(EVCHitDirection Side) const
+{
+	UAnimMontage* Montage = GetUp.Get(Side);
+	return Montage ? Montage : Revive.Get();
+}
+
+bool UVCActionAnimSet::CanKnockDown() const
+{
+	return GetKnockDown(EVCHitDirection::Front) != nullptr && GetGetUp(EVCHitDirection::Front) != nullptr;
+}
+
 UAnimMontage* UVCActionAnimSet::GetMontage(EVCAnimAction Action, int32 Variant) const
 {
 	switch (Action)
@@ -65,6 +81,8 @@ UAnimMontage* UVCActionAnimSet::GetMontage(EVCAnimAction Action, int32 Variant) 
 		return Variant == static_cast<int32>(EVCReloadFrom::Bag) && ReloadFromBag ? ReloadFromBag.Get() : ReloadFromQuiver.Get();
 	case EVCAnimAction::Dodge:    return Dodge.Get(static_cast<EVCHitDirection>(FMath::Clamp(Variant, 0, 3)));
 	case EVCAnimAction::Roll:     return Roll;
+	case EVCAnimAction::KnockDown: return GetKnockDown(static_cast<EVCHitDirection>(FMath::Clamp(Variant, 0, 3)));
+	case EVCAnimAction::GetUp:     return GetGetUp(static_cast<EVCHitDirection>(FMath::Clamp(Variant, 0, 3)));
 	case EVCAnimAction::Unsheathe:
 	case EVCAnimAction::Sheathe:  return GetSheathMontage(Action, FGameplayTag());
 	}

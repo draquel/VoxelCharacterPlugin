@@ -218,6 +218,11 @@ bool AVCNPCCharacterBase::IsDead() const
 	return CombatComponent && ICGFDamageableInterface::Execute_IsDead(CombatComponent);
 }
 
+bool AVCNPCCharacterBase::IsMoveInputIgnored() const
+{
+	return Super::IsMoveInputIgnored() || (CombatComponent && CombatComponent->IsKnockedDown());
+}
+
 void AVCNPCCharacterBase::BeginPlay()
 {
 	if (Faction.IsValid() && CombatComponent)
@@ -277,6 +282,13 @@ void AVCNPCCharacterBase::BeginPlay()
 		CombatComponent->InitializeWithAbilitySystem(AbilitySystemComponent);
 	}
 	UpdateHealthBar();
+
+	// A knock-down learned before play began (a join, relevancy): the lying pose again on the body as its appearance
+	// dressed it above (the montage component's own catch-up ran on the body before it).
+	if (ActionMontages)
+	{
+		ActionMontages->CatchUpKnockDown();
+	}
 }
 
 void AVCNPCCharacterBase::SetTemperament(EVCNPCTemperament InTemperament)
@@ -385,6 +397,8 @@ void AVCNPCCharacterBase::HandleDied(const FCGFDamageContext& Context)
 	{
 		Capsule->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 		Capsule->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+		// A vehicle's body is a physics body: it drives over where somebody died (the engine's channel; no vehicle type is named).
+		Capsule->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
 	}
 	bool bRagdolled = false;
 	if (USkeletalMeshComponent* Body = GetMesh())
@@ -396,6 +410,12 @@ void AVCNPCCharacterBase::HandleDied(const FCGFDamageContext& Context)
 			Body->SetSimulatePhysics(true);
 			bRagdolled = true;
 			AVCCharacterBase::StartRadialRagdoll(Body, GetCharacterMovement(), RagdollGravityDirection);
+			// A strike that killed throws the body: it starts with the strike's push, not from rest (zero for any other death).
+			const FVector Push = CombatComponent ? CombatComponent->GetDeathPush() : FVector::ZeroVector;
+			if (!Push.IsZero())
+			{
+				Body->SetAllPhysicsLinearVelocity(Push);
+			}
 			SetActorTickEnabled(true); // Tick applies the pull toward a planet's centre and the water's lift
 		}
 	}

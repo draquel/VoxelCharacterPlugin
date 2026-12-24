@@ -6,6 +6,8 @@
 #if WITH_AUTOMATION_TESTS
 
 #include "Core/VCNPCCharacterBase.h"
+#include "Core/VCCharacterBase.h"
+#include "Components/CapsuleComponent.h"
 #include "Core/VCCharacterAttributeSet.h"
 #include "Combat/VCCombatComponent.h"
 #include "Combat/VCCombatStatics.h"
@@ -138,6 +140,63 @@ bool FVCCombat_SelfAppliedIgnoresAttackPower::RunTest(const FString& Parameters)
 	const ECGFDamageResult Result = UVCCombatStatics::ApplyDamageToActor(Target, Hit(nullptr, 10.f));
 	TestEqual(TEXT("Hazard applied"), Result, ECGFDamageResult::Applied);
 	TestEqual(TEXT("100 - 10, not 100 - 15"), Target->CombatComponent->GetHealth(), 90.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCCombat_NoAttackPowerTag, "VoxelCharacter.Combat.NoAttackPowerTag", VC_COMBAT_FLAGS)
+bool FVCCombat_NoAttackPowerTag::RunTest(const FString& Parameters)
+{
+	using namespace VCCombatTestHelpers; // in the body, not at file scope: a unity blob shares it with the next file
+	FWorldHarness H;
+	// Attack power 20, defence 5, base 30: the tag takes the attack power out (25), without it 45.
+	AVCNPCCharacterBase* Attacker = SpawnCombatant(H.World, CGFGameplayTags::Faction_Player, 100.f, 20.f, 0.f);
+	AVCNPCCharacterBase* Target = SpawnCombatant(H.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 5.f, EVCOutOfHealthPolicy::Die, FVector(500, 0, 0));
+	if (!Attacker || !Target) { AddError(TEXT("Spawn failed")); return false; }
+
+	FCGFDamageContext Tagged = Hit(Attacker, 30.f);
+	Tagged.ContextTags.AddTag(CGFGameplayTags::Damage_Trait_NoAttackPower);
+	TestEqual(TEXT("Tagged hit applied"), UVCCombatStatics::ApplyDamageToActor(Target, Tagged), ECGFDamageResult::Applied);
+	TestEqual(TEXT("Tagged: 100 - (30 - 5)"), Target->CombatComponent->GetHealth(), 75.f);
+
+	TestEqual(TEXT("Plain hit applied"), UVCCombatStatics::ApplyDamageToActor(Target, Hit(Attacker, 30.f)), ECGFDamageResult::Applied);
+	TestEqual(TEXT("Plain: 75 - (30 + 20 - 5)"), Target->CombatComponent->GetHealth(), 30.f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCCombat_DeadCapsuleIgnoresBodies, "VoxelCharacter.Combat.DeadCapsuleIgnoresBodies", VC_COMBAT_FLAGS)
+bool FVCCombat_DeadCapsuleIgnoresBodies::RunTest(const FString& Parameters)
+{
+	using namespace VCCombatTestHelpers; // in the body, not at file scope: a unity blob shares it with the next file
+	FWorldHarness H;
+	AVCNPCCharacterBase* Living = SpawnCombatant(H.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f);
+	AVCNPCCharacterBase* Dying = SpawnCombatant(H.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, EVCOutOfHealthPolicy::Die, FVector(500, 0, 0));
+	if (!Living || !Dying) { AddError(TEXT("Spawn failed")); return false; }
+
+	// A vehicle's body is a physics body object: a living capsule blocks it, a dead or downed one lets it drive over.
+	TestEqual(TEXT("Living NPC blocks bodies"), Living->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_PhysicsBody), ECR_Block);
+	Dying->CombatComponent->Kill(FCGFDamageContext());
+	TestTrue(TEXT("The NPC died"), Dying->IsDead());
+	TestEqual(TEXT("Dead NPC ignores bodies"), Dying->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_PhysicsBody), ECR_Ignore);
+
+	const FTransform Stand(FVector(0, 0, 1000));
+	AVCCharacterBase* Player = H.World->SpawnActorDeferred<AVCCharacterBase>(AVCCharacterBase::StaticClass(), Stand, nullptr, nullptr,
+		ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	AVCCharacterBase* Other = H.World->SpawnActorDeferred<AVCCharacterBase>(AVCCharacterBase::StaticClass(), Stand, nullptr, nullptr,
+		ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	if (!Player || !Other) { AddError(TEXT("Player spawn failed")); return false; }
+	Player->bWaitForTerrain = false;
+	Other->bWaitForTerrain = false;
+	Player->FinishSpawning(Stand);
+	Other->FinishSpawning(FTransform(FVector(2000, 0, 1000)));
+	if (!Player->CombatComponent || !Other->CombatComponent) { AddError(TEXT("No combat component")); return false; }
+
+	TestEqual(TEXT("Living player blocks bodies"), Player->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_PhysicsBody), ECR_Block);
+	Player->CombatComponent->OnDowned.Broadcast(FCGFDamageContext());
+	TestEqual(TEXT("Downed player ignores bodies"), Player->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_PhysicsBody), ECR_Ignore);
+	TestEqual(TEXT("Downed player still ignores pawns"), Player->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Pawn), ECR_Ignore);
+
+	Other->CombatComponent->OnDied.Broadcast(FCGFDamageContext());
+	TestEqual(TEXT("Dead player ignores bodies"), Other->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_PhysicsBody), ECR_Ignore);
 	return true;
 }
 

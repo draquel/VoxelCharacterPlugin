@@ -542,6 +542,49 @@ public:
 	/** Whether an unsheathe or a sheathe montage plays on this machine (the owner ignores the primary action meanwhile). */
 	bool IsSheathActionPlaying() const;
 
+	/** The get-up's length when the set has no get-up montage, or a dedicated server has none loaded (seconds, vehicle P5c). */
+	static constexpr float DefaultGetUpSeconds = 1.5f;
+
+	/**
+	 * Whether the owner can be knocked down with what it holds now: the current set has a fall and a get-up
+	 * (UVCActionAnimSet::CanKnockDown). An animal's sets have neither.
+	 * @return True when it can
+	 */
+	bool CanKnockDown() const;
+
+	/**
+	 * Shows the knock-down on this machine only (vehicle P5c): the current set's fall for the side, which holds its last
+	 * pose, lying, until the get-up or StopKnockDown. A fall of that side already playing is left as it is.
+	 * @param Side        The side the push came from
+	 * @param bFromItsEnd True for a machine that learns of the knock-down late (relevancy, a join): the lying pose at
+	 *                    once, the montage started at its end with no blend-in
+	 */
+	void ShowKnockDown(EVCHitDirection Side, bool bFromItsEnd);
+
+	/**
+	 * Authority: plays the get-up from a side's fall on every machine that draws the character, sent as a revive's get-up
+	 * is (one unreliable multicast); its blend-in takes the body out of the held lying pose.
+	 * @param Side The side the fall came from
+	 * @return The get-up's length at play rate 1 (a dedicated server waits it), DefaultGetUpSeconds with no montage; 0
+	 *         without authority (nothing is sent)
+	 */
+	float PlayGetUpForEveryone(EVCHitDirection Side);
+
+	/**
+	 * Lets go of the lying pose on this machine (the knock-down ended without a get-up: a death, a respawn): the fall's
+	 * montage is stopped with its blend-out time. Nothing happens when no fall plays.
+	 */
+	void StopKnockDown();
+
+	/**
+	 * A machine without authority whose owner is knocked down already shows the lying pose (ShowKnockDown from its end).
+	 * For an actor a client first sees (a join, relevancy) the engine runs the RepNotifies before BeginPlay, so the
+	 * knock-down's first OnRep reached no listener: this component calls it in its BeginPlay, and each character again at
+	 * the end of its own, once its body is dressed (an appearance or an anim class set there would drop the montage).
+	 * Nothing happens with authority, or when the owner is not down.
+	 */
+	void CatchUpKnockDown();
+
 	/** How many actions this machine was asked to play (locally or by the multicast), for tests. */
 	int32 GetActionsPlayed() const { return ActionsPlayed; }
 
@@ -571,6 +614,9 @@ protected:
 	FGameplayTag SheathSlot;
 	TWeakObjectPtr<UAnimMontage> SheathMontage;
 
+	/** The knock-down's fall this machine showed last (ShowKnockDown), for StopKnockDown. */
+	TWeakObjectPtr<UAnimMontage> KnockDownMontage;
+
 	/** Server: a hit landed on the owner. */
 	UFUNCTION()
 	void HandleDamaged(const FCGFDamageContext& Context);
@@ -582,6 +628,16 @@ protected:
 	/** Server: the owner was revived. */
 	UFUNCTION()
 	void HandleRevived();
+
+	/**
+	 * Every machine: the owner's knock-down began or ended (UVCCombatComponent::OnKnockDownChanged). Down: what the
+	 * actions were doing ends (a charge, an attack, the buffers) and the fall shows: the server sends it to everyone, a
+	 * client that finds none playing (it learned of the state late) shows the lying pose. Up: the fall's hold is let go.
+	 * @param bDown True when it went down, false when it is up again
+	 * @param Side  The side the push came from
+	 */
+	UFUNCTION()
+	void HandleKnockDownChanged(bool bDown, EVCHitDirection Side);
 
 private:
 	/** The owner's body's anim instance, or null. */

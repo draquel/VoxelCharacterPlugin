@@ -8,6 +8,7 @@
 #include "Core/VCTypes.h"
 #include "VCAnimatedCharacter.generated.h"
 
+class UAnimSequenceBase;
 class UVCCombatComponent;
 class UVCLocomotionAnimSet;
 
@@ -56,4 +57,10 @@ public:
 	 * @return False for a character that never aims
 	 */
 	virtual bool IsAnimAiming() const { return false; }
+
+	/**
+	 * The pose of the seat the character sits in (the vehicle plan's P3b, D298): it plays in place of everything else.
+	 * @return The seat's pose; null on foot, in a seat that names none, and for a character that never sits
+	 */
+	virtual UAnimSequenceBase* GetAnimSeatedPose() const { return nullptr; }
 };

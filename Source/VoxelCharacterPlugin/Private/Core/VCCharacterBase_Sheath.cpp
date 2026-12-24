@@ -68,7 +68,7 @@ FGameplayTag AVCCharacterBase::GetDrawnSheath() const
 bool AVCCharacterBase::CanSheathAction(FGameplayTag SheathSlotTag) const
 {
 #if WITH_EQUIPMENT_PLUGIN
-	if (!EquipmentManager || IsIncapacitated())
+	if (!EquipmentManager || IsIncapacitated() || !MayDoSeated(EVCSeatAction::Weapons))
 	{
 		return false;
 	}
@@ -225,7 +225,7 @@ void AVCCharacterBase::RunSheathSequence(FGameplayTag DrawSheath, bool bOwnerPla
 	{
 		World->GetTimerManager().SetTimer(SheathStepTimer, FTimerDelegate::CreateWeakLambda(this, [this, DrawSheath, bOwnerPlayedIt]()
 		{
-			if (!IsIncapacitated())
+			if (!IsIncapacitated() && MayDoSeated(EVCSeatAction::Weapons))
 			{
 				PlaySheathStep(EVCAnimAction::Unsheathe, DrawSheath, bOwnerPlayedIt);
 			}
@@ -264,7 +264,7 @@ void AVCCharacterBase::PlaySheathStep(EVCAnimAction Action, FGameplayTag Sheath,
 	ActionMontages->GetSheathMontage(Action, ActionSet, Sheath, HandOff);
 	auto Draw = [this, Sheath]()
 	{
-		if (IsIncapacitated() || !EquipmentManager || !EquipmentManager->IsSlotOccupied(Sheath))
+		if (IsIncapacitated() || !MayDoSeated(EVCSeatAction::Weapons) || !EquipmentManager || !EquipmentManager->IsSlotOccupied(Sheath))
 		{
 			return;
 		}
