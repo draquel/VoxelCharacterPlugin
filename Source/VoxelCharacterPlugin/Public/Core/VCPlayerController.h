@@ -339,9 +339,10 @@ public:
 
 	/**
 	 * Whether a voxel is under the world's floor (D228): the edit manager's predicate (UVoxelEditManager::IsUnderWorldFloor)
-	 * at the voxel's centre. The server refuses a dig or a place there, and a client does not send one (it raises the
-	 * blocked notice itself); both ask this. False on a world without a floor (an underground depth of 0, a planet, a
-	 * block world).
+	 * at the voxel's centre. The server refuses a request to dig or place there, and a client does not send one (it raises
+	 * the blocked notice itself); both ask this. A block world's dig is a timed break: the client sends it without asking,
+	 * and the server refuses it at its start (UVCBlockInteractionComponent::BeginBreakOnServer, by the edit manager's
+	 * CanEditAt). False on a world without a floor (an underground depth of 0, or a planet).
 	 * @param ChunkManager The world's chunk manager
 	 * @param VoxelCoord   Global voxel coordinate
 	 * @return True when the voxel's centre is under the floor; false without a chunk manager, its configuration or its
