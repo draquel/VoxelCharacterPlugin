@@ -1,6 +1,6 @@
 # Character System
 
-> State as of 2026-11-02 (code review CR5); what a dedicated server loads of a player as of 2026-12-01 (G321); NPCs' path searches as of 2026-11-24 (G281); the graph nodes' module as of 2026-11-27 (G284, D197, D200); Water as of 2026-11-13 (the water plan's W1); the current as of 2026-11-15 (the hydrology plan's H6); a dig or a place under a world's floor as of 2026-12-16 (the terrain variety plan's T5c); struck, pushed and knocked down as of 2026-12-22 (the vehicle plan's P5c). Terms: `Documentation/GLOSSARY.md`.
+> State as of 2026-11-02 (code review CR5); what a dedicated server loads of a player as of 2026-12-01 (G321); NPCs' path searches as of 2026-11-24 (G281); the graph nodes' module as of 2026-11-27 (G284, D197, D200); Water as of 2026-11-13 (the water plan's W1); the current as of 2026-11-15 (the hydrology plan's H6); a dig or a place under a world's floor as of 2026-12-25 (the terrain variety plan's T5c, and its T7a: block worlds); struck, pushed and knocked down as of 2026-12-22 (the vehicle plan's P5c). Terms: `Documentation/GLOSSARY.md`.
 
 VoxelCharacterPlugin is the player and NPC layer of the project: the character, its controller, player state and game
 mode, the movement component and camera, input, combat on GAS, NPC AI, surface gameplay (dig, place, chop, rest, craft)
@@ -1695,20 +1695,31 @@ corner), refuses a place whose voxel cube overlaps any pawn (`WouldPlaceTrapPawn
 block") and edits: a cubic world one full-strength cube brush per block, a smooth world the density brushes. A dig that
 removed voxels pays the gather table (`GatherFromVoxel`).
 
-**Under a world's floor** (the terrain variety plan's T5c, D228; VoxelWorlds' `EDIT_LAYER.md`, "A player's edit under
-the floor"). On a world with an underground depth a dig or a place whose voxel's centre is under the floor is refused
-by one static predicate both sides call, `AVCPlayerController::IsVoxelUnderWorldFloor` (the chunk manager's edit
-manager, which both sides set from the configuration they load; D-CR16). The client asks it before it sends (the dig
-in `AVCCharacterBase::PressPrimaryAction`, the place in `PressSecondaryAction`): a target under the floor is not sent,
-plays no animation and raises the blocked notice at once (`NotifyVoxelEditBlocked`). The server asks it after the reach
-check and refuses the whole request with `Client_NotifyVoxelEditBlocked(1)`. A brush whose target is over the floor and
-whose lower part is under it is applied, and the edit manager trims the voxels under the floor and reports their count
-through the same notice. The notice broadcasts `OnVoxelEditBlocked` and, with `bShowEditBlockedMessage`, shows "This
-area is protected." as an on-screen debug message, which a shipping build does not draw and nothing in the project
-binds (G402). `DigVoxelAt` called directly (`vox.Dig`, a timed block break) gets no whole-request check: the edit
-manager trims its voxels. On a world at a depth of 0 the predicate is false everywhere. Test `VoxelCharacter.Edit.Floor`
+**Under a world's floor** (the terrain variety plan's T5c and T7a, D228, D435; VoxelWorlds' `EDIT_LAYER.md`, "A
+player's edit under the floor"). On a world with an underground depth, smooth or block, a dig or a place whose voxel's
+centre is under the floor is refused. The floor is the chunk manager's edit manager's, which both sides set from the
+configuration they load; `AVCPlayerController::IsVoxelUnderWorldFloor` is the static predicate over it that both sides
+call (D-CR16).
+
+- **A dig on a smooth world, and a place on either kind.** The client asks the predicate before it sends (the dig in
+  `AVCCharacterBase::PressPrimaryAction`, the place in `PressSecondaryAction`): a target under the floor is not sent,
+  plays no animation and raises the blocked notice at once (`NotifyVoxelEditBlocked`). The server asks it after the
+  reach check and refuses the whole request with `Client_NotifyVoxelEditBlocked(1)`.
+- **A dig on a block world** is a timed break (below), and the client does not ask: the press plays the dig and starts
+  the hold. The server refuses the break at its start, after the reach and a solid voxel, by the edit manager's
+  `CanEditAt`, which holds the floor as it holds a protected claim: the same notice, and the client's break ends.
+  `Server_RequestVoxelModification` digs nothing on a block world: under the floor it is refused with the notice, over
+  it because breaks are timed.
+- **A brush across the floor.** On a smooth world a brush whose target is over the floor and whose lower part is under
+  it is applied, and the edit manager trims the voxels under the floor and reports their count through the same notice.
+  A block world's brush is one block. `DigVoxelAt` called directly (`vox.Dig`) gets no whole-request check: the edit
+  manager refuses its voxels one by one.
+
+The notice broadcasts `OnVoxelEditBlocked` and, with `bShowEditBlockedMessage`, shows "This area is protected." as an
+on-screen debug message, which a shipping build does not draw and nothing in the project binds (G402). On a world at a
+depth of 0, and on a planet, there is no floor and the predicate is false everywhere. Test `VoxelCharacter.Edit.Floor`
 (headless, where the server's call runs on the same machine, so the client's refusal and the server's look the same;
-seen apart on a dedicated server, the plan's section 9).
+seen apart on a dedicated server, on a smooth world in the plan's T5c and on a block world in its T7a, section 9).
 
 **Block feedback and timed breaking** (cubic worlds; D31-D34). `UVCBlockInteractionComponent`
 (`AVCCharacterBase::BlockInteraction`) on the locally controlled player outlines the block a dig would break and draws

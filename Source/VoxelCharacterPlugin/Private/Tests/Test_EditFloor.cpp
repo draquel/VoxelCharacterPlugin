@@ -8,6 +8,7 @@
 #include "Core/VCPlayerController.h"
 #include "Camera/VCCameraManager.h"
 #include "Components/StaticMeshComponent.h"
+#include "Editing/VCBlockInteractionComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "VoxelChunkManager.h"
@@ -22,8 +23,9 @@
 // for the one over it; false everywhere at a depth of 0. A server request (a dig, a place) for a voxel under the floor
 // writes no edit and reports one blocked edit; one over the floor is applied. The character's dig and place presses on a
 // target under the floor raise one blocked notice and write nothing. A block world (cubic meshing) at 200 m has the same
-// floor for the predicate and the server requests; at 1 m, a depth that is not a whole number of its blocks, the predicate
-// holds at the lowered bound; at 0 it has no floor.
+// floor for the predicate, the server requests and the timed break a player's dig is there: a break begun on the server at
+// the solid block under the floor is refused with one notice, one at the block over it begins. At 1 m on blocks of 70 uu,
+// where the floor cuts a block, the predicate holds at the lowered bound; at 0 a block world has no floor.
 // Headless the client and the server are one machine (the server RPC runs locally), so a press refused before it is sent
 // and one refused by the server look the same here: both are asserted as "nothing written, one notice".
 // ---------------------------------------------------------------------------
@@ -222,15 +224,41 @@ bool FVCEdit_Floor::RunTest(const FString& Parameters)
 	Block.PC->Server_RequestVoxelModification(BlockOver, EVCVoxelModificationType::Place, 2);
 	TestTrue(TEXT("A block world: a place over the floor is applied (the requests reach the edit manager)"), Block.TotalEdits() > 0);
 	TestEqual(TEXT("A block world: a place over the floor raises no notice"), Block.Listener->Blocked, 2);
+
+	// The dig a player makes there is a timed break, which needs the solid block: the ground about the floor is streamed
+	Block.W.SetViewer(Block.W.Manager->GlobalVoxelToWorldCentre(BlockOver));
+	TestTrue(TEXT("A block world: the ground about the floor streams"), Block.W.Settle());
+	TestTrue(TEXT("A block world: the blocks under and over the floor are solid (non-vacuous)"),
+		Block.W.Manager->GetVoxelAt(Block.W.Manager->GlobalVoxelToWorldCentre(BlockUnder)).IsSolid()
+			&& Block.W.Manager->GetVoxelAt(Block.W.Manager->GlobalVoxelToWorldCentre(BlockOver)).IsSolid());
+	UVCBlockInteractionComponent* Breaks = Block.Character->BlockInteraction;
+	if (TestNotNull(TEXT("A block world: the character has its block interaction"), Breaks))
+	{
+		const int32 EditsBefore = Block.TotalEdits();
+		FIntVector BreakVoxel;
+		float BreakProgress = 0.0f;
+		TestFalse(TEXT("A block world: a timed break under the floor is refused at its start"), Breaks->BeginBreakOnServer(BlockUnder));
+		TestFalse(TEXT("A block world: no break runs after the refusal"), Breaks->GetServerBreak(BreakVoxel, BreakProgress));
+		TestEqual(TEXT("A block world: the refused break reports one more blocked notice"), Block.Listener->Blocked, 3);
+		TestEqual(TEXT("A block world: the break's notice counts one voxel"), Block.Listener->LastBlockedCount, 1);
+		TestTrue(TEXT("A block world: a timed break over the floor begins"), Breaks->BeginBreakOnServer(BlockOver));
+		TestTrue(TEXT("A block world: it runs on the block over the floor"),
+			Breaks->GetServerBreak(BreakVoxel, BreakProgress) && BreakVoxel == BlockOver);
+		TestEqual(TEXT("A block world: the break over the floor raises no notice"), Block.Listener->Blocked, 3);
+		Breaks->StopBreakOnServer();
+		TestEqual(TEXT("A block world: neither break wrote an edit"), Block.TotalEdits(), EditsBefore);
+	}
 	Block.Stop();
 
-	// --- A block world at 1 m, not a whole number of its blocks of 75 uu: the floor is at the lowered bound ---
+	// --- A block world at 1 m on blocks of 70 uu, whose floor lies inside a block: the floor is at the lowered bound ---
 	FFloorWorld Shallow;
-	Shallow.Start(TEXT("VCEditFloorBlockShallow"), 1.0f, /*bCubic=*/true, 75.0f);
-	TestTrue(TEXT("A depth of 1 m is not a whole number of blocks (non-vacuous)"), FMath::Fmod(100.0, Shallow.VoxelSize()) != 0.0);
+	Shallow.Start(TEXT("VCEditFloorBlockShallow"), 1.0f, /*bCubic=*/true, 70.0f);
+	const double ShallowMinZ = Shallow.W.Manager->GetWorldBounds().MinZ;
+	TestTrue(TEXT("The bound at 1 m lies inside a block, on no block's edge (non-vacuous)"),
+		FMath::Abs(FMath::Fmod(ShallowMinZ - Shallow.W.Config->WorldOrigin.Z, Shallow.VoxelSize())) > 1.0);
 	const FIntVector ShallowUnder = Shallow.VoxelJustUnderMinZ();
 	AddInfo(FString::Printf(TEXT("Blocks of %.0f at 1 m: MinZ %.1f, voxel %s centre %.1f"), Shallow.VoxelSize(),
-		Shallow.W.Manager->GetWorldBounds().MinZ, *ShallowUnder.ToString(), Shallow.W.Manager->GlobalVoxelToWorldCentre(ShallowUnder).Z));
+		ShallowMinZ, *ShallowUnder.ToString(), Shallow.W.Manager->GlobalVoxelToWorldCentre(ShallowUnder).Z));
 	TestTrue(TEXT("A block world at 1 m: the voxel just under MinZ is under the floor"), AVCPlayerController::IsVoxelUnderWorldFloor(Shallow.W.Manager, ShallowUnder));
 	TestFalse(TEXT("A block world at 1 m: the voxel one over it is not"),
 		AVCPlayerController::IsVoxelUnderWorldFloor(Shallow.W.Manager, ShallowUnder + FIntVector(0, 0, 1)));
