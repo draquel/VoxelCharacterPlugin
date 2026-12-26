@@ -1719,11 +1719,14 @@ The notice broadcasts `OnVoxelEditBlocked` and, with `bShowEditBlockedMessage`, 
 on-screen debug message, which a shipping build does not draw and nothing in the project binds (G402). On a world at a
 depth of 0, and on a planet, there is no floor and the predicate is false everywhere. Test `VoxelCharacter.Edit.Floor`
 (headless, where the server's call runs on the same machine, so the client's refusal and the server's look the same;
-seen apart on a dedicated server, on a smooth world in the plan's T5c and on a block world in its T7a, section 9).
+seen apart on a dedicated server on a smooth world in the plan's T5c; on a block world its T7a saw the server's refusal
+of a timed break and of a direct request, and not the client's refusal of a place: section 9).
 
 **Block feedback and timed breaking** (cubic worlds; D31-D34). `UVCBlockInteractionComponent`
 (`AVCCharacterBase::BlockInteraction`) on the locally controlled player outlines the block a dig would break and draws
-a ghost of the block a place would add, red where the server would refuse it, with its own `ULineBatchComponent`.
+a ghost of the block a place would add, red where the block would overlap a pawn (`WouldPlaceTrapPawn`, one of the
+server's refusals; a place under a world's floor, which the server also refuses and the client does not send, is not
+drawn red: G584), with its own `ULineBatchComponent`.
 A dig is a hold: the press starts `StartHold`, the release `StopHold`; the owning client sends
 `Server_BeginBlockBreak(voxel)` for each target and `Server_StopBlockBreak` on release, and draws cracks from its own
 prediction (`BuildCrackLines`). The server keeps one break per player, checks it as a dig (reach, a solid voxel,
