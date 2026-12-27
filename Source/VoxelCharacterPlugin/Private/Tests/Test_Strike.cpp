@@ -1746,13 +1746,78 @@ bool FVCStrike_PushOverRootMotion::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The move took the launch"), Move->IsFalling() && Move->PendingLaunchVelocity.IsNearlyZero());
 	TestTrue(*FString::Printf(TEXT("After the move that took the launch the speed along the ground is the push's (%s, the push %s)"), *Level.ToCompactString(),
 		*FVector(Push.X, Push.Y, 0.0).ToCompactString()), Level.Equals(FVector(Push.X, Push.Y, 0.0), 1.0));
-	Step(W.World, 5);
+	// One line a frame: what a failure needs to say who took the push (the brain's stop did, G570).
+	const AVCNPCAIController* Brain = Cast<AVCNPCAIController>(Pushed->GetController());
+	auto Trace = [this, Pushed, Move, Anim, Brain](int32 Frame)
+	{
+		AddInfo(FString::Printf(TEXT("Frame %d: mode %d, velocity %s, launch waiting %s, root motion mode %d, takes root motion %d, height %.2f, brain %s"), Frame, ModeOf(Pushed),
+			*Move->Velocity.ToCompactString(), *Move->PendingLaunchVelocity.ToCompactString(), static_cast<int32>(Anim->RootMotionMode.GetValue()),
+			Pushed->IsPlayingRootMotion() ? 1 : 0, Pushed->GetActorLocation().Z - Pushed->GetSimpleCollisionHalfHeight(),
+			Brain ? *StaticEnum<EVCNPCAIState>()->GetNameStringByValue(static_cast<int64>(Brain->GetAIState())) : TEXT("none")));
+	};
+	Trace(0);
+	for (int32 Frame = 1; Frame <= 5; ++Frame)
+	{
+		Step(W.World, 1);
+		Trace(Frame);
+	}
 	const FVector LaterLevel(Move->Velocity.X, Move->Velocity.Y, 0.0);
 	TestTrue(*FString::Printf(TEXT("and five frames later still (%s)"), *LaterLevel.ToCompactString()), LaterLevel.Equals(FVector(Push.X, Push.Y, 0.0), 1.0));
 	AddInfo(FString::Printf(TEXT("Velocity along the ground after the launch's move %s, five frames later %s cm/s"), *Level.ToCompactString(), *LaterLevel.ToCompactString()));
 	return true;
 }
 #endif
+
+// G570: a struck NPC turns on whoever struck it, and its next thought (every PerceptionInterval, at a random phase) finds
+// nobody in reach and stands guard. Its stop took the velocity of a pawn still in the air, and the push was lost.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_BrainLeavesFlight, "VoxelCharacter.Strike.BrainLeavesFlight", VC_STRIKE_FLAGS)
+bool FVCStrike_BrainLeavesFlight::RunTest(const FString& Parameters)
+{
+	using namespace VCStrikeFlightHelpers;
+	VCTesting::FPlayWorld W(TEXT("VCStrikeBrainLeavesFlightWorld"), /*bDestroyActorsFirst=*/true);
+	AVCNPCCharacterBase* Attacker = SpawnAttacker(W.World);
+	AStaticMeshActor* Floor = SpawnFloor(W.World);
+	AVCNPCCharacterBase* Pushed = SpawnCombatant(W.World, CGFGameplayTags::Faction_Monster, 100.f, 0.f, 0.f, FVector(0.0, 0.0, 150.0));
+	AVCNPCAIController* Brain = Pushed ? Cast<AVCNPCAIController>(Pushed->GetController()) : nullptr;
+	if (!Attacker || !TestNotNull(TEXT("The floor"), Floor) || !TestNotNull(TEXT("The NPC's brain"), Brain)) { return false; }
+	NoWind(Pushed);
+	Step(W.World, 30);
+	TestEqual(TEXT("On the floor before"), ModeOf(Pushed), static_cast<int32>(MOVE_Walking));
+
+	// The hurt turns it on its attacker, who is far out of its sight. It thinks no more until the launch is taken: a thought
+	// in the strike's own frame comes before the launch's move and takes nothing.
+	const float Interval = Brain->PerceptionInterval;
+	Brain->PerceptionInterval = 60.f;
+	const FVector Push(610.0, 610.0, 400.0);
+	const UCharacterMovementComponent* Move = Pushed->GetCharacterMovement();
+	TestTrue(TEXT("Pushed"), UCGFCombatStatics::StrikeActor(Pushed, MakeStrike(Attacker, 10.f, Push)).bPushed);
+	TestTrue(TEXT("Struck: it turns on its attacker"), Brain->GetAIState() == EVCNPCAIState::Chase);
+
+	Step(W.World, 1);
+	TestTrue(TEXT("The move took the launch"), Move->IsFalling() && Move->PendingLaunchVelocity.IsNearlyZero());
+
+	// More than the brain's interval, less than the flight (0.8 s): it thinks in the air whatever its phase.
+	Brain->PerceptionInterval = Interval;
+	Step(W.World, FMath::CeilToInt32(Interval / Dt) + 2);
+	TestTrue(TEXT("It thought and stands guard"), Brain->GetAIState() == EVCNPCAIState::Idle);
+	TestTrue(TEXT("still in the air"), Move->IsFalling());
+	const FVector Level(Move->Velocity.X, Move->Velocity.Y, 0.0);
+	TestTrue(*FString::Printf(TEXT("and the speed along the ground is the push's still (%s)"), *Level.ToCompactString()),
+		Level.Equals(FVector(Push.X, Push.Y, 0.0), 1.0));
+	Step(W.World, 120);
+	TestEqual(TEXT("Landed"), ModeOf(Pushed), static_cast<int32>(MOVE_Walking));
+	TestTrue(*FString::Printf(TEXT("and at rest (%s)"), *Move->Velocity.ToCompactString()), Move->Velocity.IsNearlyZero(1.0));
+
+	// The counter-case: walking, the brain's stop is at once.
+	AVCNPCCharacterBase* Prey = SpawnCombatant(W.World, CGFGameplayTags::Faction_Player, 100.f, 0.f, 0.f, Pushed->GetActorLocation() + FVector(120.0, 0.0, 0.0));
+	if (!TestNotNull(TEXT("Somebody to attack"), Prey)) { return false; }
+	Pushed->GetCharacterMovement()->Velocity = FVector(200.0, 0.0, 0.0);
+	FVCSeatTestAccess::Remember(*Brain, Prey);
+	FVCSeatTestAccess::Think(*Brain);
+	TestTrue(TEXT("Somebody in reach: it attacks"), Brain->GetAIState() == EVCNPCAIState::Attack);
+	TestTrue(*FString::Printf(TEXT("and stops at once (%s)"), *Move->Velocity.ToCompactString()), Move->Velocity.IsNearlyZero());
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FVCStrike_FlightUnbraked, "VoxelCharacter.Strike.FlightUnbraked", VC_STRIKE_FLAGS)
 bool FVCStrike_FlightUnbraked::RunTest(const FString& Parameters)

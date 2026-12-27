@@ -570,7 +570,10 @@ void AVCNPCAIController::Think()
 		State = Next;
 		if (State == EVCNPCAIState::Idle || State == EVCNPCAIState::Attack || State == EVCNPCAIState::Hold)
 		{
-			if (UCharacterMovementComponent* Move = MyPawn->FindComponentByClass<UCharacterMovementComponent>())
+			// Not in the air: the brain steers a pawn's walk, and a fall keeps the velocity it has. A struck NPC turns on its
+			// attacker and, finding nobody in reach, stands guard at its next thought; the stop took the strike's push in
+			// mid-flight (G570). Its path is gone, so once it lands it asks for no move and brakes to a stand.
+			if (UCharacterMovementComponent* Move = MyPawn->FindComponentByClass<UCharacterMovementComponent>(); Move && !Move->IsFalling())
 			{
 				Move->StopMovementKeepPathing();
 			}
