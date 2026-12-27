@@ -542,6 +542,15 @@ that takes a launch ignores the montage's root motion as every move in the air d
 only): after the move that took a push of (610, 610, 214) cm/s its velocity along the ground was 0 before the fix and
 the push's after it. D342 stays as the look it gives.
 
+**The NPC's brain and the push** (G570, fixed). A struck NPC that is not knocked down turns on whoever struck it, and at
+its next thought (every `PerceptionInterval`, 0.25 s, at a random phase) one with no route and no roaming that finds its
+attacker out of reach or in a seat stands guard, while it is still within twice its `AcceptanceRadius` (140 uu) of its
+home; farther out it goes back there, which stops nothing. Going idle, to an attack or to a hold stops the pawn, and that
+stop took the whole velocity of a pawn in the air: an NPC struck at its home lost its push when the thought came early in
+the flight, and kept it when it came later. `AVCNPCAIController::Think` now stops only a pawn that is not falling; one
+that stands guard has no path and brakes to a stand after the landing (`VoxelCharacter.Strike.BrainLeavesFlight`, which
+makes it think right after the launch's move).
+
 **The flight is not braked** (a ruling of the work, D343). `LaunchOwner` marks its launch on the movement
 (`UVCMovementComponent::MarkStrikeLaunch`); the movement's taking of that same launch begins a strike's flight
 (`IsInStrikeFlight`), and while it lasts and the pawn falls the movement's own braking is skipped
