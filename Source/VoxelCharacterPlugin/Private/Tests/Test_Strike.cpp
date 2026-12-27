@@ -1784,9 +1784,9 @@ bool FVCStrike_BrainLeavesFlight::RunTest(const FString& Parameters)
 	Step(W.World, 30);
 	TestEqual(TEXT("On the floor before"), ModeOf(Pushed), static_cast<int32>(MOVE_Walking));
 
-	// The hurt turns it on its attacker, who is far out of its sight. It thinks no more until the launch is taken: a thought
-	// in the strike's own frame comes before the launch's move and takes nothing.
-	const float Interval = Brain->PerceptionInterval;
+	// The hurt turns it on its attacker, who is far out of its sight. From here it thinks only when the test makes it: a
+	// thought in the strike's own frame comes before the launch's move and takes nothing, and a late one, more than twice
+	// its AcceptanceRadius from home, sends it back there, which stops nothing.
 	Brain->PerceptionInterval = 60.f;
 	const FVector Push(610.0, 610.0, 400.0);
 	const UCharacterMovementComponent* Move = Pushed->GetCharacterMovement();
@@ -1796,9 +1796,9 @@ bool FVCStrike_BrainLeavesFlight::RunTest(const FString& Parameters)
 	Step(W.World, 1);
 	TestTrue(TEXT("The move took the launch"), Move->IsFalling() && Move->PendingLaunchVelocity.IsNearlyZero());
 
-	// More than the brain's interval, less than the flight (0.8 s): it thinks in the air whatever its phase.
-	Brain->PerceptionInterval = Interval;
-	Step(W.World, FMath::CeilToInt32(Interval / Dt) + 2);
+	// One thought in the air, one move from home, then some more of the flight (0.8 s).
+	FVCSeatTestAccess::Think(*Brain);
+	Step(W.World, 5);
 	TestTrue(TEXT("It thought and stands guard"), Brain->GetAIState() == EVCNPCAIState::Idle);
 	TestTrue(TEXT("still in the air"), Move->IsFalling());
 	const FVector Level(Move->Velocity.X, Move->Velocity.Y, 0.0);
